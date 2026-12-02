@@ -1,0 +1,831 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Breakpoint, CompileDiagnostic } from '../types/ide';
+import {
+  AutocompleteItem,
+  Z80_DIRECTIVES,
+  Z80_INSTRUCTIONS,
+  Z80_REGISTERS,
+} from '../z80/autocompleteData';
+
+export interface ProjectSymbolInfo {
+  name: string;
+  kind: 'label' | 'constant';
+  filePath: string;
+  line: number;
+  scope?: string;
+}
+
+interface LinkTarget {
+  lineIdx: number; // 0-indexed in current file
+  startCol: number; // char index in line
+  endCol: number;
+  targetFilePath: string;
+  targetLine: number; // 1-indexed
+  label: string;
+}
+
+interface AsmEditorProps {
+  filePath: string;
+  content: string;
+  onChange: (newContent: string) => void;
+  breakpoints: Breakpoint[];
+  onToggleBreakpoint: (filePath: string, line: number) => void;
+  activeDebugLine: number | null; // 1-indexed if paused on this file
+  diagnostics: CompileDiagnostic[];
+  allFilePaths: string[];
+  projectSymbols: ProjectSymbolInfo[];
+  jumpRequest?: { filePath: string; line: number; seq: number } | null;
+  onJumpToSource?: (filePath: string, line: number) => void;
+}
+
+const LINE_HEIGHT = 21;
+const FONT_SIZE = 13;
+const CHAR_WIDTH = 7.8; // fallback JetBrains Mono 13px ~7.8px
+
+const MNEMONIC_SET = new Set(Z80_INSTRUCTIONS.map((i) => i.label));
+const DIRECTIVE_SET = new Set([
+  ...Z80_DIRECTIVES.map((d) => d.label),
+  'DEFB', 'DEFW', 'DEFS', 'DEFM', 'DM',
+]);
+const REGISTER_SET = new Set([
+  'A', 'B', 'C', 'D', 'E', 'H', 'L', 'F', 'I', 'R',
+  'AF', "AF'", 'BC', 'DE', 'HL', 'IX', 'IY', 'SP', 'PC',
+  'IXH', 'IXL', 'IYH', 'IYL',
+  'NZ', 'Z', 'NC', 'PO', 'PE', 'P', 'M',
+]);
+
+function renderHighlightedLine(line: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+
+  while (i < line.length) {
+    const ch = line[i];
+
+    // Comment
+    if (ch === ';') {
+      nodes.push(
+        <span key={key++} className="text-slate-500 italic">
+          {line.slice(i)}
+        </span>
+      );
+      break;
+    }
+
+    // String literal
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < line.length && line[j] !== quote) j++;
+      if (j < line.length) j++;
+      nodes.push(
+        <span key={key++} className="text-amber-300">
+          {line.slice(i, j)}
+        </span>
+      );
+      i = j;
+      continue;
+    }
+
+    // Hex / Bin / Decimal numbers ($8000, #FE, %1010, 0x4000, 1234h)
+    if (ch === '$' || ch === '#' || ch === '%' || /[0-9]/.test(ch)) {
+      const slice = line.slice(i);
+      const m =
+        /^(?:\$[0-9A-Fa-f]+|#[0-9A-Fa-f]+|%[01_]+|0[xX][0-9A-Fa-f_]+|0[bB][01_]+|[0-9][0-9A-Fa-f]*[hH]\b|[01]+[bB]\b|[0-9]+|\$)/.exec(
+          slice
+        );
+      if (m) {
+        nodes.push(
+          <span key={key++} className="text-emerald-300">
+            {m[0]}
+          </span>
+        );
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    // Identifiers / Mnemonics / Registers / Labels
+    if (/[A-Za-z_.]/.test(ch)) {
+      const m = /^[A-Za-z_.][A-Za-z0-9_.']*/.exec(line.slice(i));
+      if (m) {
+        const word = m[0];
+        const up = word.toUpperCase();
+        const nextChar = line[i + word.length];
+
+        if (nextChar === ':' || word.startsWith('.')) {
+          nodes.push(
+            <span key={key++} className="text-violet-300 font-medium">
+              {word}
+            </span>
+          );
+        } else if (MNEMONIC_SET.has(up)) {
+          nodes.push(
+            <span key={key++} className="text-sky-400 font-semibold">
+              {word}
+            </span>
+          );
+        } else if (DIRECTIVE_SET.has(up)) {
+          nodes.push(
+            <span key={key++} className="text-rose-400 font-semibold">
+              {word}
+            </span>
+          );
+        } else if (REGISTER_SET.has(up)) {
+          nodes.push(
+            <span key={key++} className="text-cyan-300">
+              {word}
+            </span>
+          );
+        } else {
+          nodes.push(
+            <span key={key++} className="text-slate-100">
+              {word}
+            </span>
+          );
+        }
+        i += word.length;
+        continue;
+      }
+    }
+
+    // Punctuation / Operators / Whitespace
+    if ('(),+-*/&|^~:=<>'.includes(ch)) {
+      nodes.push(
+        <span key={key++} className="text-slate-400">
+          {ch}
+        </span>
+      );
+      i++;
+      continue;
+    }
+
+    // Batch plain whitespace/other
+    let j = i + 1;
+    while (j < line.length && !';"\'$#%0123456789A-Za-z_.(),+-*/&|^~:=<>'.includes(line[j])) {
+      j++;
+    }
+    nodes.push(<span key={key++}>{line.slice(i, j)}</span>);
+    i = j;
+  }
+
+  return nodes.length > 0 ? nodes : [<span key={0}> </span>];
+}
+
+export const AsmEditor: React.FC<AsmEditorProps> = ({
+  filePath,
+  content,
+  onChange,
+  breakpoints,
+  onToggleBreakpoint,
+  activeDebugLine,
+  diagnostics,
+  allFilePaths,
+  projectSymbols,
+  jumpRequest,
+  onJumpToSource,
+}) => {
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const highlightRef = useRef<HTMLDivElement>(null);
+  const gutterRef = useRef<HTMLDivElement>(null);
+  const charMeasureRef = useRef<HTMLSpanElement>(null);
+
+  const [cursorLine, setCursorLine] = useState(1);
+  const [cursorCol, setCursorCol] = useState(1);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [scrollLeft, setScrollLeft] = useState(0);
+  const [modKeyHeld, setModKeyHeld] = useState(false);
+  const [hoverLink, setHoverLink] = useState<LinkTarget | null>(null);
+
+  // Autocomplete state
+  const [acOpen, setAcOpen] = useState(false);
+  const [acItems, setAcItems] = useState<AutocompleteItem[]>([]);
+  const [acIndex, setAcIndex] = useState(0);
+  const [acRange, setAcRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [acPos, setAcPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+
+  const lines = useMemo(() => content.split(/\r?\n/), [content]);
+
+  const bpLines = useMemo(() => {
+    const set = new Set<number>();
+    for (const bp of breakpoints) {
+      if (bp.filePath === filePath && bp.enabled) set.add(bp.line);
+    }
+    return set;
+  }, [breakpoints, filePath]);
+
+  const diagByLine = useMemo(() => {
+    const map = new Map<number, CompileDiagnostic>();
+    for (const d of diagnostics) {
+      if (d.filePath === filePath && !map.has(d.line)) {
+        map.set(d.line, d);
+      }
+    }
+    return map;
+  }, [diagnostics, filePath]);
+
+  // Sync scroll across gutter, highlight layer, and textarea
+  const handleScroll = () => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    setScrollTop(ta.scrollTop);
+    setScrollLeft(ta.scrollLeft);
+    if (highlightRef.current) {
+      highlightRef.current.scrollTop = ta.scrollTop;
+      highlightRef.current.scrollLeft = ta.scrollLeft;
+    }
+    if (gutterRef.current) {
+      gutterRef.current.scrollTop = ta.scrollTop;
+    }
+  };
+
+  // Scroll active debug line or jump request into view
+  useEffect(() => {
+    const targetLine =
+      jumpRequest && jumpRequest.filePath === filePath
+        ? jumpRequest.line
+        : activeDebugLine;
+    if (!targetLine || !textareaRef.current) return;
+    const ta = textareaRef.current;
+    const targetY = (targetLine - 1) * LINE_HEIGHT;
+    const viewTop = ta.scrollTop;
+    const viewBottom = viewTop + ta.clientHeight;
+    if (targetY < viewTop + 40 || targetY > viewBottom - 60) {
+      ta.scrollTop = Math.max(0, targetY - ta.clientHeight / 3);
+      handleScroll();
+    }
+  }, [activeDebugLine, jumpRequest, filePath]);
+
+  // Track Command (Mac) / Ctrl (Win/Linux) key state for go-to-definition cursor & underline
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey) setModKeyHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (!e.metaKey && !e.ctrlKey) {
+        setModKeyHeld(false);
+        setHoverLink(null);
+      }
+    };
+    const onBlur = () => {
+      setModKeyHeld(false);
+      setHoverLink(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  const getCharWidth = () => {
+    if (charMeasureRef.current) {
+      const w = charMeasureRef.current.getBoundingClientRect().width;
+      if (w > 0) return w / 10;
+    }
+    return CHAR_WIDTH;
+  };
+
+  const resolveLinkAtPoint = (clientX: number, clientY: number): LinkTarget | null => {
+    const ta = textareaRef.current;
+    if (!ta) return null;
+    const rect = ta.getBoundingClientRect();
+    const relX = clientX - rect.left - 12 + ta.scrollLeft;
+    const relY = clientY - rect.top - 12 + ta.scrollTop;
+    if (relX < 0 || relY < 0) return null;
+
+    const lineIdx = Math.floor(relY / LINE_HEIGHT);
+    if (lineIdx < 0 || lineIdx >= lines.length) return null;
+
+    const line = lines[lineIdx];
+    const visualCol = Math.floor(relX / getCharWidth());
+
+    // Convert visual column (with tabSize=8) to char index in line
+    let vCol = 0;
+    let charIdx = -1;
+    for (let i = 0; i < line.length; i++) {
+      const step = line[i] === '\t' ? 8 - (vCol % 8) : 1;
+      if (visualCol >= vCol && visualCol < vCol + step) {
+        charIdx = i;
+        break;
+      }
+      vCol += step;
+    }
+    if (charIdx < 0 || charIdx >= line.length) return null;
+
+    // Ignore comments
+    const commentStart = line.indexOf(';');
+    if (commentStart !== -1 && charIdx >= commentStart) return null;
+
+    // 1. Check INCLUDE "path"
+    const incM = /\bINCLUDE\s+["']([^"']+)["']/i.exec(line);
+    if (incM && incM.index !== undefined) {
+      const incPath = incM[1];
+      const pathStart = line.indexOf(incPath, incM.index);
+      const pathEnd = pathStart + incPath.length;
+      if (charIdx >= pathStart && charIdx <= pathEnd) {
+        const curDir = filePath.includes('/') ? filePath.slice(0, filePath.lastIndexOf('/')) : '';
+        const relCandidate = curDir ? `${curDir}/${incPath}` : incPath;
+        const found =
+          allFilePaths.find((p) => p.toLowerCase() === relCandidate.toLowerCase()) ||
+          allFilePaths.find((p) => p.toLowerCase() === incPath.toLowerCase());
+        if (found) {
+          return {
+            lineIdx,
+            startCol: pathStart,
+            endCol: pathEnd,
+            targetFilePath: found,
+            targetLine: 1,
+            label: found,
+          };
+        }
+      }
+    }
+
+    // 2. Check identifier under cursor
+    if (!/[A-Za-z0-9_.]/.test(line[charIdx])) return null;
+    let startCol = charIdx;
+    while (startCol > 0 && /[A-Za-z0-9_.]/.test(line[startCol - 1])) startCol--;
+    let endCol = charIdx + 1;
+    while (endCol < line.length && /[A-Za-z0-9_.]/.test(line[endCol])) endCol++;
+    const token = line.slice(startCol, endCol);
+    if (!/^[A-Za-z_.][A-Za-z0-9_.]*$/.test(token)) return null;
+
+    // Local label (.wait, .loop)
+    if (token.startsWith('.')) {
+      let curScope = '';
+      for (let r = lineIdx; r >= 0; r--) {
+        const clean = lines[r].split(';')[0].trim();
+        const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:/.exec(clean);
+        if (m) {
+          curScope = m[1];
+          break;
+        }
+      }
+      const sym = projectSymbols.find(
+        (s) =>
+          s.filePath === filePath &&
+          s.name.toUpperCase() === token.toUpperCase() &&
+          (s.scope ?? '') === curScope
+      );
+      if (sym) {
+        return {
+          lineIdx,
+          startCol,
+          endCol,
+          targetFilePath: sym.filePath,
+          targetLine: sym.line,
+          label: `${sym.filePath}:${sym.line}`,
+        };
+      }
+      return null;
+    }
+
+    // Global label or EQU constant across all files
+    const sym = projectSymbols.find(
+      (s) => !s.name.startsWith('.') && s.name.toUpperCase() === token.toUpperCase()
+    );
+    if (sym) {
+      return {
+        lineIdx,
+        startCol,
+        endCol,
+        targetFilePath: sym.filePath,
+        targetLine: sym.line,
+        label: `${sym.filePath}:${sym.line}`,
+      };
+    }
+
+    return null;
+  };
+
+  const updateCursorMeta = (ta: HTMLTextAreaElement) => {
+    const pos = ta.selectionStart;
+    const before = ta.value.slice(0, pos);
+    const split = before.split('\n');
+    setCursorLine(split.length);
+    setCursorCol(split[split.length - 1].length + 1);
+  };
+
+  const triggerAutocomplete = (ta: HTMLTextAreaElement, force = false) => {
+    const pos = ta.selectionStart;
+    const text = ta.value;
+    const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
+    const linePrefix = text.slice(lineStart, pos);
+
+    // Do not show autocomplete inside comments
+    if (linePrefix.includes(';')) {
+      setAcOpen(false);
+      return;
+    }
+
+    // Check INCLUDE "..."
+    const incMatch = /\bINCLUDE\s+["']([^"']*)$/i.exec(linePrefix);
+    if (incMatch) {
+      const typed = incMatch[1].toLowerCase();
+      const start = pos - incMatch[1].length;
+      const fileItems: AutocompleteItem[] = allFilePaths
+        .filter((p) => p !== filePath && p.toLowerCase().includes(typed))
+        .map((p) => ({
+          label: p,
+          kind: 'file',
+          detail: 'Подключить файл проекта',
+        }));
+      if (fileItems.length > 0) {
+        positionPopup(ta, pos);
+        setAcRange({ start, end: pos });
+        setAcItems(fileItems.slice(0, 10));
+        setAcIndex(0);
+        setAcOpen(true);
+        return;
+      }
+    }
+
+    // Word prefix
+    const wordMatch = /([A-Za-z_.][A-Za-z0-9_.]*)$/.exec(linePrefix);
+    if (!wordMatch && !force) {
+      setAcOpen(false);
+      return;
+    }
+
+    const prefix = wordMatch ? wordMatch[1] : '';
+    if (prefix.length < 1 && !force) {
+      setAcOpen(false);
+      return;
+    }
+
+    const start = pos - prefix.length;
+    const up = prefix.toUpperCase();
+
+    const symbolItems: AutocompleteItem[] = projectSymbols.map((s) => ({
+      label: s.name,
+      kind: s.kind,
+      detail: `${s.kind === 'constant' ? 'Константа' : 'Метка'} (${s.filePath})`,
+    }));
+
+    const pool = [...Z80_INSTRUCTIONS, ...Z80_DIRECTIVES, ...Z80_REGISTERS, ...symbolItems];
+    const seen = new Set<string>();
+    const matches = pool.filter((item) => {
+      const k = `${item.kind}:${item.label.toUpperCase()}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      if (!up) return true;
+      return item.label.toUpperCase().startsWith(up) || item.label.toUpperCase().includes(up);
+    });
+
+    // Prioritize exact prefix matches first
+    matches.sort((a, b) => {
+      const aStarts = a.label.toUpperCase().startsWith(up) ? 0 : 1;
+      const bStarts = b.label.toUpperCase().startsWith(up) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+      return a.label.length - b.label.length;
+    });
+
+    if (matches.length === 0 || (matches.length === 1 && matches[0].label.toUpperCase() === up && !force)) {
+      setAcOpen(false);
+      return;
+    }
+
+    positionPopup(ta, pos);
+    setAcRange({ start, end: pos });
+    setAcItems(matches.slice(0, 10));
+    setAcIndex(0);
+    setAcOpen(true);
+  };
+
+  const positionPopup = (ta: HTMLTextAreaElement, pos: number) => {
+    const before = ta.value.slice(0, pos);
+    const split = before.split('\n');
+    const lineIdx = split.length - 1;
+    const colIdx = split[split.length - 1].length;
+    const top = Math.min(
+      Math.max(24, (lineIdx + 1) * LINE_HEIGHT + 12 - ta.scrollTop),
+      Math.max(24, ta.clientHeight - 190)
+    );
+    const left = Math.min(
+      Math.max(12, colIdx * CHAR_WIDTH + 14 - ta.scrollLeft),
+      Math.max(12, ta.clientWidth - 310)
+    );
+    setAcPos({ top, left });
+  };
+
+  const acceptAutocomplete = (item: AutocompleteItem) => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const insert = item.insertText ?? item.label;
+    const nextVal = content.slice(0, acRange.start) + insert + content.slice(acRange.end);
+    onChange(nextVal);
+    setAcOpen(false);
+    const newCaret = acRange.start + insert.length;
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(newCaret, newCaret);
+        updateCursorMeta(textareaRef.current);
+      }
+    });
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const ta = e.currentTarget;
+
+    // Ctrl+Space opens autocomplete manually
+    if ((e.ctrlKey || e.metaKey) && e.code === 'Space') {
+      e.preventDefault();
+      triggerAutocomplete(ta, true);
+      return;
+    }
+
+    if (acOpen && acItems.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setAcIndex((prev) => (prev + 1) % acItems.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setAcIndex((prev) => (prev - 1 + acItems.length) % acItems.length);
+        return;
+      }
+      if (e.key === 'Tab' || e.key === 'Enter') {
+        e.preventDefault();
+        acceptAutocomplete(acItems[acIndex]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setAcOpen(false);
+        return;
+      }
+    }
+
+    // Tab indentation when autocomplete is closed
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const spaces = '        ';
+      const nextVal = content.slice(0, start) + spaces + content.slice(end);
+      onChange(nextVal);
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.setSelectionRange(start + spaces.length, start + spaces.length);
+        }
+      });
+    }
+  };
+
+  const kindBadge: Record<AutocompleteItem['kind'], { text: string; cls: string }> = {
+    instruction: { text: 'OP', cls: 'text-sky-400' },
+    directive: { text: 'DIR', cls: 'text-rose-400' },
+    register: { text: 'REG', cls: 'text-cyan-300' },
+    label: { text: 'LBL', cls: 'text-violet-300' },
+    constant: { text: 'EQU', cls: 'text-emerald-300' },
+    file: { text: 'FILE', cls: 'text-amber-300' },
+  };
+
+  return (
+    <div className="relative flex h-full flex-col bg-[#0B0E14]">
+      <div className="relative flex flex-1 overflow-hidden">
+        {/* Line number & breakpoint gutter */}
+        <div
+          ref={gutterRef}
+          className="w-14 shrink-0 overflow-hidden border-r border-[#232A3B] bg-[#0F131C] py-3 select-none"
+        >
+          {lines.map((_, idx) => {
+            const lineNum = idx + 1;
+            const hasBp = bpLines.has(lineNum);
+            const isExec = activeDebugLine === lineNum;
+            const diag = diagByLine.get(lineNum);
+
+            return (
+              <div
+                key={lineNum}
+                onClick={() => onToggleBreakpoint(filePath, lineNum)}
+                title={
+                  diag
+                    ? `Ошибка: ${diag.message}`
+                    : hasBp
+                      ? `Убрать точку останова (строка ${lineNum})`
+                      : `Поставить точку останова (строка ${lineNum})`
+                }
+                className={`group flex cursor-pointer items-center justify-between px-2 font-mono text-[11px] tabular-nums transition-colors ${
+                  isExec
+                    ? 'bg-sky-500/20 text-sky-200'
+                    : diag
+                      ? 'bg-rose-500/15 text-rose-300'
+                      : 'text-slate-500 hover:bg-white/[0.04] hover:text-slate-300'
+                }`}
+                style={{ height: `${LINE_HEIGHT}px`, lineHeight: `${LINE_HEIGHT}px` }}
+              >
+                <span className="flex w-3.5 items-center justify-center">
+                  {hasBp ? (
+                    <span className="h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-rose-500/30" />
+                  ) : isExec ? (
+                    <span className="text-[11px] font-bold text-sky-400">▶</span>
+                  ) : (
+                    <span className="h-2 w-2 rounded-full bg-rose-500/0 transition-colors group-hover:bg-rose-500/40" />
+                  )}
+                </span>
+                <span>{lineNum}</span>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Code surface: synchronized highlight layer + editable textarea */}
+        <div className="relative flex-1 overflow-hidden">
+          {/* Active line & error row background */}
+          <div
+            className="pointer-events-none absolute inset-0 overflow-hidden py-3"
+            style={{ transform: `translateY(${-scrollTop}px)` }}
+          >
+            {lines.map((_, idx) => {
+              const lineNum = idx + 1;
+              const isExec = activeDebugLine === lineNum;
+              const diag = diagByLine.get(lineNum);
+              const isCur = cursorLine === lineNum;
+              if (!isExec && !diag && !isCur) {
+                return <div key={lineNum} style={{ height: `${LINE_HEIGHT}px` }} />;
+              }
+              return (
+                <div
+                  key={lineNum}
+                  className={
+                    isExec
+                      ? 'bg-sky-500/15 border-y border-sky-400/25'
+                      : diag
+                        ? 'bg-rose-500/10'
+                        : 'bg-white/[0.025]'
+                  }
+                  style={{ height: `${LINE_HEIGHT}px` }}
+                />
+              );
+            })}
+          </div>
+
+          {/* Hidden monospace character width probe */}
+          <span
+            ref={charMeasureRef}
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute font-mono"
+            style={{ fontSize: `${FONT_SIZE}px` }}
+          >
+            0000000000
+          </span>
+
+          {/* Highlighted <pre> overlay */}
+          <div
+            ref={highlightRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 overflow-hidden px-3 py-3 font-mono whitespace-pre"
+            style={{
+              fontSize: `${FONT_SIZE}px`,
+              lineHeight: `${LINE_HEIGHT}px`,
+              tabSize: 8,
+            }}
+          >
+            {lines.map((line, idx) => {
+              if (hoverLink && hoverLink.lineIdx === idx) {
+                const before = line.slice(0, hoverLink.startCol);
+                const mid = line.slice(hoverLink.startCol, hoverLink.endCol);
+                const after = line.slice(hoverLink.endCol);
+                return (
+                  <div key={idx} style={{ height: `${LINE_HEIGHT}px` }}>
+                    {before && renderHighlightedLine(before)}
+                    <span className="underline decoration-sky-400 decoration-2 underline-offset-2 text-sky-300">
+                      {mid}
+                    </span>
+                    {after && renderHighlightedLine(after)}
+                  </div>
+                );
+              }
+              return (
+                <div key={idx} style={{ height: `${LINE_HEIGHT}px` }}>
+                  {renderHighlightedLine(line)}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Editable transparent <textarea> */}
+          <textarea
+            ref={textareaRef}
+            value={content}
+            onChange={(e) => {
+              onChange(e.target.value);
+              updateCursorMeta(e.target);
+              triggerAutocomplete(e.target, false);
+            }}
+            onMouseMove={(e) => {
+              if (e.metaKey || e.ctrlKey) {
+                setModKeyHeld(true);
+                setHoverLink(resolveLinkAtPoint(e.clientX, e.clientY));
+              } else if (hoverLink) {
+                setHoverLink(null);
+              }
+            }}
+            onMouseLeave={() => setHoverLink(null)}
+            onMouseDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && onJumpToSource) {
+                const target = resolveLinkAtPoint(e.clientX, e.clientY);
+                if (target) {
+                  e.preventDefault();
+                  setAcOpen(false);
+                  setHoverLink(null);
+                  onJumpToSource(target.targetFilePath, target.targetLine);
+                }
+              }
+            }}
+            onClick={(e) => {
+              updateCursorMeta(e.currentTarget);
+              setAcOpen(false);
+            }}
+            onKeyUp={(e) => {
+              updateCursorMeta(e.currentTarget);
+            }}
+            onKeyDown={handleKeyDown}
+            onScroll={handleScroll}
+            onBlur={() => {
+              // Delay closing slightly so clicks on popup items register
+              setTimeout(() => setAcOpen(false), 150);
+            }}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoComplete="off"
+            autoCorrect="off"
+            wrap="off"
+            className={`code-input relative z-10 h-full w-full resize-none overflow-auto bg-transparent px-3 py-3 font-mono text-transparent caret-sky-400 outline-none whitespace-pre ${
+              modKeyHeld && hoverLink ? 'cursor-pointer' : ''
+            }`}
+            style={{
+              fontSize: `${FONT_SIZE}px`,
+              lineHeight: `${LINE_HEIGHT}px`,
+              tabSize: 8,
+            }}
+          />
+
+          {/* Autocomplete Popup */}
+          {acOpen && acItems.length > 0 && (
+            <div
+              className="absolute z-30 w-80 overflow-hidden rounded-md border border-[#2C354A] bg-[#141925] shadow-xl"
+              style={{ top: `${acPos.top}px`, left: `${acPos.left}px` }}
+            >
+              <div className="max-h-52 overflow-y-auto py-1">
+                {acItems.map((item, idx) => {
+                  const selected = idx === acIndex;
+                  const badge = kindBadge[item.kind];
+                  return (
+                    <button
+                      key={`${item.kind}-${item.label}`}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        acceptAutocomplete(item);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        selected ? 'bg-sky-500/20 text-slate-100' : 'text-slate-300 hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className={`w-7 shrink-0 font-mono text-[10px] font-semibold ${badge.cls}`}>
+                          {badge.text}
+                        </span>
+                        <span className="truncate font-mono font-medium">{item.label}</span>
+                      </div>
+                      <span className="max-w-[165px] truncate text-[11px] text-slate-400">
+                        {item.detail}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="border-t border-[#232A3B] bg-[#0F131C] px-2.5 py-1 text-[10px] text-slate-500">
+                Tab / Enter — вставить · Esc — закрыть
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Clean subtle editor status bar (real cursor/diagnostics only) */}
+      <div className="flex items-center justify-between border-t border-[#232A3B] bg-[#0F131C] px-3 py-1 text-[11px] text-slate-400 font-mono tabular-nums">
+        <div className="flex items-center gap-3">
+          <span>{filePath}</span>
+          <span>
+            Стр {cursorLine}, Стл {cursorCol}
+          </span>
+          {activeDebugLine !== null && (
+            <span className="text-sky-400">Пауза на стр. {activeDebugLine}</span>
+          )}
+          {hoverLink && (
+            <span className="text-sky-300">→ {hoverLink.label}</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

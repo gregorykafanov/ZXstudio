@@ -1,0 +1,6 @@
+{
+  "name": "ZXstudio",
+  "description": "ZX Spectrum Z80 Assembly IDE, real-time emulator, and interactive debugger.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1399 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDownToLine,
+  ArrowRightFromLine,
+  ArrowUpFromLine,
+  Download,
+  HelpCircle,
+  Pause,
+  Play,
+  RotateCcw,
+  StepForward,
+  Upload,
+  X,
+} from 'lucide-react';
+import { AsmEditor } from './components/AsmEditor';
+import { ConsolePanel } from './components/ConsolePanel';
+import { DebuggerPanel } from './components/DebuggerPanel';
+import { EmulatorScreen } from './components/EmulatorScreen';
+import { FileTree } from './components/FileTree';
+import { HelpModal } from './components/HelpModal';
+import { ResizeHandle } from './components/ResizeHandle';
+import { DEMO_PROJECT_NODES, PROJECT_TEMPLATES } from './fs/defaultProject';
+import {
+  AssemblyResult,
+  Breakpoint,
+  CallFrame,
+  CompileDiagnostic,
+  ConsoleEntry,
+  CpuSnapshot,
+  ExecutionStatus,
+  ProjectNode,
+} from './types/ide';
+import { assembleProject } from './z80/assembler';
+import { SpectrumMachine, TSTATES_PER_FRAME } from './z80/spectrum';
+
+const STORAGE_KEY_NODES = 'zxstudio_project_nodes_v1';
+const STORAGE_KEY_BPS = 'zxstudio_breakpoints_v1';
+const STORAGE_KEY_LAYOUT = 'zxstudio_layout_v1';
+const STORAGE_KEY_WORKSPACE = 'zxstudio_workspace_v2';
+
+interface SavedWorkspace {
+  nodes: ProjectNode[];
+  breakpoints: Breakpoint[];
+  activeFileId: string;
+  openTabIds: string[];
+  selectedTemplateId: string;
+}
+
+function loadInitialWorkspace(): SavedWorkspace {
+  try {
+    const rawWs = localStorage.getItem(STORAGE_KEY_WORKSPACE);
+    if (rawWs) {
+      const parsed = JSON.parse(rawWs) as Partial<SavedWorkspace>;
+      if (Array.isArray(parsed.nodes) && parsed.nodes.length > 0) {
+        const fileIds = new Set(parsed.nodes.filter((n) => n.type === 'file').map((n) => n.id));
+        const fallback =
+          parsed.nodes.find((n) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null) ||
+          parsed.nodes.find((n) => n.type === 'file')!;
+        const validTabs = Array.isArray(parsed.openTabIds)
+          ? parsed.openTabIds.filter((id) => fileIds.has(id))
+          : [];
+        const activeFileId =
+          parsed.activeFileId && fileIds.has(parsed.activeFileId)
+            ? parsed.activeFileId
+            : fallback.id;
+        return {
+          nodes: parsed.nodes,
+          breakpoints: Array.isArray(parsed.breakpoints) ? parsed.breakpoints : [],
+          activeFileId,
+          openTabIds: validTabs.length > 0 ? validTabs : [activeFileId],
+          selectedTemplateId: parsed.selectedTemplateId || 'demo-multi',
+        };
+      }
+    }
+
+    // Migrate from v1 keys if present
+    const savedNodes = localStorage.getItem(STORAGE_KEY_NODES);
+    if (savedNodes) {
+      const nodes = JSON.parse(savedNodes);
+      if (Array.isArray(nodes) && nodes.length > 0) {
+        const savedBps = localStorage.getItem(STORAGE_KEY_BPS);
+        const breakpoints = savedBps ? JSON.parse(savedBps) : [];
+        const fallback =
+          nodes.find((n: ProjectNode) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null) ||
+          nodes.find((n: ProjectNode) => n.type === 'file')!;
+        return {
+          nodes,
+          breakpoints: Array.isArray(breakpoints) ? breakpoints : [],
+          activeFileId: fallback.id,
+          openTabIds: [fallback.id],
+          selectedTemplateId: 'demo-multi',
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  const main =
+    DEMO_PROJECT_NODES.find((n) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null) ||
+    DEMO_PROJECT_NODES[0];
+  return {
+    nodes: DEMO_PROJECT_NODES,
+    breakpoints: [],
+    activeFileId: main.id,
+    openTabIds: [main.id],
+    selectedTemplateId: 'demo-multi',
+  };
+}
+
+interface LayoutSizes {
+  leftPct: number;
+  treeWidth: number;
+  consoleHeight: number;
+  screenHeight: number;
+}
+
+const DEFAULT_LAYOUT: LayoutSizes = {
+  leftPct: 54,
+  treeWidth: 208,
+  consoleHeight: 176,
+  screenHeight: 320,
+};
+
+function buildPathForNode(nodeId: string, nodes: ProjectNode[]): string {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const parts: string[] = [];
+  let cur = byId.get(nodeId);
+  let guard = 0;
+  while (cur && guard++ < 32) {
+    parts.unshift(cur.name);
+    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+  }
+  return parts.join('/');
+}
+
+function nowTimeStr(): string {
+  const d = new Date();
+  return d.toTimeString().slice(0, 8);
+}
+
+export default function App() {
+  const initialWs = useMemo(() => loadInitialWorkspace(), []);
+
+  const [nodes, setNodes] = useState<ProjectNode[]>(initialWs.nodes);
+  const [breakpoints, setBreakpoints] = useState<Breakpoint[]>(initialWs.breakpoints);
+
+  const firstFile = useMemo(
+    () =>
+      nodes.find((n) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null) ||
+      nodes.find((n) => n.type === 'file')!,
+    [nodes]
+  );
+
+  const [activeFileId, setActiveFileId] = useState<string>(initialWs.activeFileId);
+  const [openTabIds, setOpenTabIds] = useState<string[]>(initialWs.openTabIds);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(initialWs.selectedTemplateId);
+  const [mobilePane, setMobilePane] = useState<'editor' | 'emulator'>('editor');
+  const [helpOpen, setHelpOpen] = useState(false);
+
+  const [layout, setLayout] = useState<LayoutSizes>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_LAYOUT);
+      if (saved) {
+        return { ...DEFAULT_LAYOUT, ...JSON.parse(saved) };
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_LAYOUT;
+  });
+
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const leftSectionRef = useRef<HTMLElement>(null);
+  const rightSectionRef = useRef<HTMLElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_LAYOUT, JSON.stringify(layout));
+    } catch {
+      // ignore
+    }
+  }, [layout]);
+
+  const startDrag = useCallback(
+    (
+      e: React.PointerEvent<HTMLDivElement>,
+      cursor: 'col-resize' | 'row-resize',
+      onMove: (ev: PointerEvent) => void
+    ) => {
+      e.preventDefault();
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = cursor;
+
+      const handleMove = (ev: PointerEvent) => onMove(ev);
+      const handleUp = () => {
+        document.body.style.userSelect = '';
+        document.body.style.cursor = '';
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', handleUp);
+      };
+
+      window.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', handleUp);
+    },
+    []
+  );
+
+  // Persist complete project workspace (files, tabs, active file, template, breakpoints)
+  const workspaceSnapshotRef = useRef<SavedWorkspace>({
+    nodes,
+    breakpoints,
+    activeFileId,
+    openTabIds,
+    selectedTemplateId,
+  });
+  workspaceSnapshotRef.current = {
+    nodes,
+    breakpoints,
+    activeFileId,
+    openTabIds,
+    selectedTemplateId,
+  };
+
+  const flushWorkspace = useCallback(() => {
+    try {
+      const snap = workspaceSnapshotRef.current;
+      localStorage.setItem(STORAGE_KEY_WORKSPACE, JSON.stringify(snap));
+      localStorage.setItem(STORAGE_KEY_NODES, JSON.stringify(snap.nodes));
+      localStorage.setItem(STORAGE_KEY_BPS, JSON.stringify(snap.breakpoints));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    flushWorkspace();
+  }, [nodes, breakpoints, activeFileId, openTabIds, selectedTemplateId, flushWorkspace]);
+
+  useEffect(() => {
+    const onUnload = () => flushWorkspace();
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pagehide', onUnload);
+    };
+  }, [flushWorkspace]);
+
+  // Core emulator instance
+  const machineRef = useRef<SpectrumMachine | null>(null);
+  if (!machineRef.current) {
+    machineRef.current = new SpectrumMachine();
+  }
+  const machine = machineRef.current;
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imageDataRef = useRef<ImageData | null>(null);
+
+  // Assembly & Debugger state
+  const [assembly, setAssembly] = useState<AssemblyResult | null>(null);
+  const [status, setStatus] = useState<ExecutionStatus>('idle');
+  const statusRef = useRef<ExecutionStatus>('idle');
+  statusRef.current = status;
+
+  const [cpuSnap, setCpuSnap] = useState<CpuSnapshot>(() => machine.snapshot());
+  const [prevCpuSnap, setPrevCpuSnap] = useState<CpuSnapshot | null>(null);
+  const [callStack, setCallStack] = useState<CallFrame[]>([]);
+  const [, setMemTick] = useState(0);
+  const [audioMuted, setAudioMuted] = useState(true);
+
+  const [logs, setLogs] = useState<ConsoleEntry[]>([]);
+  const [jumpRequest, setJumpRequest] = useState<{
+    filePath: string;
+    line: number;
+    seq: number;
+  } | null>(null);
+
+  // Refs used inside RAF loop
+  const assemblyRef = useRef<AssemblyResult | null>(null);
+  assemblyRef.current = assembly;
+  const bpAddrSetRef = useRef<Set<number>>(new Set());
+  const flashCounterRef = useRef(0);
+  const uiSyncCounterRef = useRef(0);
+
+  // Compute file paths map
+  const filePathById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const n of nodes) {
+      if (n.type === 'file') {
+        map.set(n.id, buildPathForNode(n.id, nodes));
+      }
+    }
+    return map;
+  }, [nodes]);
+
+  const fileIdByPath = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [id, path] of filePathById) {
+      map.set(path, id);
+    }
+    return map;
+  }, [filePathById]);
+
+  const allFilePaths = useMemo(() => Array.from(filePathById.values()), [filePathById]);
+
+  // Live symbol scanner for autocomplete & Cmd+Click go-to-definition across all project files
+  const projectSymbols = useMemo(() => {
+    const list: {
+      name: string;
+      kind: 'label' | 'constant';
+      filePath: string;
+      line: number;
+      scope?: string;
+    }[] = [];
+    for (const n of nodes) {
+      if (n.type !== 'file' || !n.content) continue;
+      const fp = filePathById.get(n.id) || n.name;
+      const lines = n.content.split(/\r?\n/);
+      let curScope = '';
+      for (let i = 0; i < lines.length; i++) {
+        const clean = lines[i].split(';')[0].trim();
+        if (!clean) continue;
+        const equM = /^([A-Za-z_.][A-Za-z0-9_.]*)\s+(?:EQU|=)\s+/i.exec(clean);
+        if (equM) {
+          list.push({
+            name: equM[1],
+            kind: 'constant',
+            filePath: fp,
+            line: i + 1,
+            scope: equM[1].startsWith('.') ? curScope : undefined,
+          });
+          continue;
+        }
+        const lblM = /^([A-Za-z_.][A-Za-z0-9_.]*)\s*:/.exec(clean);
+        if (lblM) {
+          const isLocal = lblM[1].startsWith('.');
+          if (!isLocal) curScope = lblM[1];
+          list.push({
+            name: lblM[1],
+            kind: 'label',
+            filePath: fp,
+            line: i + 1,
+            scope: isLocal ? curScope : undefined,
+          });
+        }
+      }
+    }
+    return list;
+  }, [nodes, filePathById]);
+
+  // Recompute breakpoint addresses whenever breakpoints or assembly change
+  useEffect(() => {
+    const set = new Set<number>();
+    if (assembly) {
+      for (const bp of breakpoints) {
+        if (!bp.enabled) continue;
+        const addr = assembly.lineToAddress.get(`${bp.filePath}:${bp.line}`);
+        if (addr !== undefined) {
+          set.add(addr);
+        }
+      }
+    }
+    bpAddrSetRef.current = set;
+  }, [breakpoints, assembly]);
+
+  const appendLog = useCallback(
+    (level: ConsoleEntry['level'], message: string, filePath?: string, line?: number) => {
+      setLogs((prev) => [
+        ...prev.slice(-150),
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: nowTimeStr(),
+          level,
+          message,
+          filePath,
+          line,
+        },
+      ]);
+    },
+    []
+  );
+
+  const renderCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    if (!imageDataRef.current) {
+      imageDataRef.current = ctx.createImageData(256, 192);
+    }
+    const flashInvert = Math.floor(flashCounterRef.current / 16) % 2 === 1;
+    machine.renderScreen(imageDataRef.current, flashInvert);
+    ctx.putImageData(imageDataRef.current, 0, 0);
+  }, [machine]);
+
+  const syncUiFromMachine = useCallback(
+    (capturePrev = true) => {
+      setCpuSnap((prev) => {
+        if (capturePrev) setPrevCpuSnap(prev);
+        return machine.snapshot();
+      });
+      setCallStack([...machine.callStack]);
+      setMemTick((t) => t + 1);
+      renderCanvas();
+    },
+    [machine, renderCanvas]
+  );
+
+  const jumpToSource = useCallback(
+    (filePath: string, line: number) => {
+      const targetId = fileIdByPath.get(filePath);
+      if (!targetId) return;
+      setActiveFileId(targetId);
+      setOpenTabIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+      setJumpRequest({ filePath, line, seq: Date.now() });
+    },
+    [fileIdByPath]
+  );
+
+  // Initial screen render on mount
+  useEffect(() => {
+    machine.resetMachine(0x8000);
+    syncUiFromMachine(false);
+  }, [machine, syncUiFromMachine]);
+
+  // Compile project (returns assembly result)
+  const compileCurrentProject = useCallback((): AssemblyResult => {
+    const filesMap = new Map<string, string>();
+    for (const n of nodes) {
+      if (n.type === 'file') {
+        const fp = filePathById.get(n.id);
+        if (fp) filesMap.set(fp, n.content ?? '');
+      }
+    }
+    const res = assembleProject(filesMap, 'main.asm');
+    setAssembly(res);
+    return res;
+  }, [nodes, filePathById]);
+
+  // Build and Run
+  const handleBuildAndRun = useCallback(() => {
+    const res = compileCurrentProject();
+    if (!res.success) {
+      setStatus('error');
+      const firstErr = res.diagnostics.find((d) => d.severity === 'error');
+      appendLog(
+        'error',
+        `Сборка завершилась с ошибками (${res.diagnostics.length}).`,
+        firstErr?.filePath,
+        firstErr?.line
+      );
+      for (const d of res.diagnostics) {
+        appendLog('error', d.message, d.filePath, d.line);
+      }
+      if (firstErr) {
+        jumpToSource(firstErr.filePath, firstErr.line);
+      }
+      return;
+    }
+
+    machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap);
+    // Sync breakpoint address set immediately before running
+    const bpSet = new Set<number>();
+    for (const bp of breakpoints) {
+      if (!bp.enabled) continue;
+      const addr = res.lineToAddress.get(`${bp.filePath}:${bp.line}`);
+      if (addr !== undefined) bpSet.add(addr);
+    }
+    bpAddrSetRef.current = bpSet;
+
+    appendLog(
+      'success',
+      `Сборка успешна: ${res.totalBytes} байт, старт $${res.entryPoint
+        .toString(16)
+        .toUpperCase()
+        .padStart(4, '0')}, символов: ${Object.keys(res.symbols).length}`
+    );
+
+    setPrevCpuSnap(null);
+    setStatus('running');
+    syncUiFromMachine(false);
+  }, [compileCurrentProject, machine, breakpoints, appendLog, jumpToSource, syncUiFromMachine]);
+
+  // Pause
+  const handlePause = useCallback(() => {
+    while (machine.cpu.pc === 0x0038 || machine.cpu.pc === 0x0039) {
+      machine.cpu.step();
+    }
+    setStatus('paused');
+    syncUiFromMachine(true);
+    const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
+    if (loc) jumpToSource(loc.filePath, loc.line);
+    appendLog(
+      'info',
+      `Пауза на $${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
+      loc?.filePath,
+      loc?.line
+    );
+  }, [machine, syncUiFromMachine, jumpToSource, appendLog]);
+
+  // Continue / Resume
+  const handleContinue = useCallback(() => {
+    if (!assemblyRef.current?.success) {
+      handleBuildAndRun();
+      return;
+    }
+    // Execute 1 step first if currently sitting on a breakpoint so we don't immediately re-trip
+    if (bpAddrSetRef.current.has(machine.cpu.pc)) {
+      machine.cpu.step();
+    }
+    setStatus('running');
+  }, [handleBuildAndRun, machine]);
+
+  // Reset
+  const handleReset = useCallback(() => {
+    const res = assemblyRef.current;
+    if (res && res.success) {
+      machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap);
+    } else {
+      machine.resetMachine(0x8000);
+    }
+    setPrevCpuSnap(null);
+    setStatus('paused');
+    syncUiFromMachine(false);
+    const loc = res?.sourceMap.get(machine.cpu.pc);
+    if (loc) jumpToSource(loc.filePath, loc.line);
+    appendLog('info', 'Процессор и память сброшены.');
+  }, [machine, syncUiFromMachine, jumpToSource, appendLog]);
+
+  // Ensure compiled before single-stepping if idle
+  const ensureReadyForDebug = useCallback((): boolean => {
+    if (assemblyRef.current && assemblyRef.current.success) return true;
+    const res = compileCurrentProject();
+    if (!res.success) {
+      setStatus('error');
+      const firstErr = res.diagnostics[0];
+      if (firstErr) {
+        appendLog('error', firstErr.message, firstErr.filePath, firstErr.line);
+        jumpToSource(firstErr.filePath, firstErr.line);
+      }
+      return false;
+    }
+    machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap);
+    syncUiFromMachine(false);
+    return true;
+  }, [compileCurrentProject, machine, syncUiFromMachine, appendLog, jumpToSource]);
+
+  // Step Into (1 Z80 instruction)
+  const handleStepInto = useCallback(() => {
+    if (!ensureReadyForDebug()) return;
+    if (statusRef.current === 'running') setStatus('paused');
+
+    // If CPU is HALTed with interrupts enabled, wake it via IM1 interrupt so user can step
+    if (machine.cpu.halted && machine.cpu.iff1) {
+      machine.cpu.interrupt();
+    } else {
+      machine.cpu.step();
+    }
+    // If stepped into IM1 ISR $0038, step out of the 2-byte EI;RET stub automatically
+    if (machine.cpu.pc === 0x0038) {
+      machine.cpu.step(); // EI
+      machine.cpu.step(); // RET
+    }
+
+    setStatus(machine.cpu.halted && !machine.cpu.iff1 ? 'halted' : 'paused');
+    syncUiFromMachine(true);
+    const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
+    if (loc) jumpToSource(loc.filePath, loc.line);
+  }, [ensureReadyForDebug, machine, syncUiFromMachine, jumpToSource]);
+
+  // Step Over
+  const handleStepOver = useCallback(() => {
+    if (!ensureReadyForDebug()) return;
+    if (statusRef.current === 'running') setStatus('paused');
+
+    const { isOver, nextAddr } = machine.isCallOrStepOverTarget(machine.cpu.pc);
+    if (!isOver) {
+      handleStepInto();
+      return;
+    }
+
+    const maxCycles = 500000;
+    let cycles = 0;
+    let hitBp = false;
+
+    // Execute first instruction (the CALL/RST/LDIR)
+    machine.cpu.step();
+    while (machine.cpu.pc !== nextAddr && cycles < maxCycles) {
+      if (bpAddrSetRef.current.has(machine.cpu.pc)) {
+        hitBp = true;
+        break;
+      }
+      if (machine.cpu.halted) {
+        if (machine.cpu.iff1) machine.cpu.interrupt();
+        else break;
+      }
+      cycles += machine.cpu.step();
+    }
+
+    setStatus('paused');
+    syncUiFromMachine(true);
+    const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
+    if (loc) jumpToSource(loc.filePath, loc.line);
+    if (hitBp) {
+      appendLog(
+        'warning',
+        `Точка останова во время Step Over ($${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')})`,
+        loc?.filePath,
+        loc?.line
+      );
+    }
+  }, [ensureReadyForDebug, machine, handleStepInto, syncUiFromMachine, jumpToSource, appendLog]);
+
+  // Step Out
+  const handleStepOut = useCallback(() => {
+    if (!ensureReadyForDebug()) return;
+    if (statusRef.current === 'running') setStatus('paused');
+
+    const startDepth = machine.callStack.length;
+    if (startDepth === 0) {
+      handleStepInto();
+      return;
+    }
+
+    const maxCycles = 800000;
+    let cycles = 0;
+    let hitBp = false;
+
+    while (machine.callStack.length >= startDepth && cycles < maxCycles) {
+      if (bpAddrSetRef.current.has(machine.cpu.pc) && cycles > 0) {
+        hitBp = true;
+        break;
+      }
+      if (machine.cpu.halted) {
+        if (machine.cpu.iff1) machine.cpu.interrupt();
+        else break;
+      }
+      cycles += machine.cpu.step();
+    }
+
+    setStatus('paused');
+    syncUiFromMachine(true);
+    const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
+    if (loc) jumpToSource(loc.filePath, loc.line);
+    if (hitBp) {
+      appendLog(
+        'warning',
+        `Точка останова во время Step Out ($${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')})`,
+        loc?.filePath,
+        loc?.line
+      );
+    }
+  }, [ensureReadyForDebug, machine, handleStepInto, syncUiFromMachine, jumpToSource, appendLog]);
+
+  // Main 50Hz emulation loop when running
+  useEffect(() => {
+    if (status !== 'running') return;
+    let rafId = 0;
+
+    const tick = () => {
+      if (statusRef.current !== 'running') return;
+
+      let frameCycles = 0;
+      let hitBreakpoint = false;
+
+      while (frameCycles < TSTATES_PER_FRAME) {
+        if (bpAddrSetRef.current.has(machine.cpu.pc)) {
+          hitBreakpoint = true;
+          break;
+        }
+        if (machine.cpu.halted) {
+          // Fast-forward remaining frame cycles when halted
+          frameCycles = TSTATES_PER_FRAME;
+          machine.cpu.tStates += 4;
+          break;
+        }
+        frameCycles += machine.cpu.step();
+      }
+
+      if (hitBreakpoint) {
+        setStatus('paused');
+        syncUiFromMachine(true);
+        const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
+        if (loc) jumpToSource(loc.filePath, loc.line);
+        appendLog(
+          'warning',
+          `Точка останова: $${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
+          loc?.filePath,
+          loc?.line
+        );
+        return;
+      }
+
+      // 50Hz maskable frame interrupt
+      machine.cpu.interrupt();
+      flashCounterRef.current += 1;
+      renderCanvas();
+
+      // Update React debugger panels smoothly (~17 times/sec)
+      uiSyncCounterRef.current += 1;
+      if (uiSyncCounterRef.current % 3 === 0) {
+        setCpuSnap(machine.snapshot());
+        setCallStack([...machine.callStack]);
+        setMemTick((t) => t + 1);
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [status, machine, renderCanvas, syncUiFromMachine, jumpToSource, appendLog]);
+
+  // Global keyboard shortcuts (F5, F9/Ctrl+Enter, F10, F11, Shift+F11)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        flushWorkspace();
+        appendLog('info', 'Проект сохранён в памяти браузера.');
+      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleBuildAndRun();
+      } else if (e.key === 'F9') {
+        e.preventDefault();
+        handleBuildAndRun();
+      } else if (e.key === 'F10') {
+        e.preventDefault();
+        handleStepOver();
+      } else if (e.key === 'F11') {
+        e.preventDefault();
+        if (e.shiftKey) handleStepOut();
+        else handleStepInto();
+      } else if (e.key === 'F5') {
+        e.preventDefault();
+        if (statusRef.current === 'running') handlePause();
+        else handleContinue();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleBuildAndRun, handleStepOver, handleStepInto, handleStepOut, handlePause, handleContinue]);
+
+  // File Tree handlers
+  const handleSelectFile = (id: string) => {
+    setActiveFileId(id);
+    setOpenTabIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  };
+
+  const handleCloseTab = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (openTabIds.length <= 1) return;
+    const nextTabs = openTabIds.filter((t) => t !== id);
+    setOpenTabIds(nextTabs);
+    if (activeFileId === id) {
+      setActiveFileId(nextTabs[nextTabs.length - 1]);
+    }
+  };
+
+  const handleToggleFolder = (id: string) => {
+    setNodes((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, isOpen: !n.isOpen } : n))
+    );
+  };
+
+  const handleCreateNode = (parentId: string | null, type: 'file' | 'folder', name: string) => {
+    const id = `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newNode: ProjectNode =
+      type === 'folder'
+        ? { id, name, type, parentId, isOpen: true }
+        : {
+            id,
+            name,
+            type,
+            parentId,
+            content: `; Модуль ${name}\n\n`,
+          };
+    setNodes((prev) => [...prev, newNode]);
+    if (type === 'file') {
+      setActiveFileId(id);
+      setOpenTabIds((prev) => [...prev, id]);
+    }
+  };
+
+  const handleRenameNode = (id: string, newName: string) => {
+    setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, name: newName } : n)));
+  };
+
+  const handleDeleteNode = (id: string) => {
+    const toRemove = new Set<string>([id]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const n of nodes) {
+        if (n.parentId && toRemove.has(n.parentId) && !toRemove.has(n.id)) {
+          toRemove.add(n.id);
+          added = true;
+        }
+      }
+    }
+    const nextNodes = nodes.filter((n) => !toRemove.has(n.id));
+    setNodes(nextNodes);
+    const nextTabs = openTabIds.filter((tid) => !toRemove.has(tid));
+    const fallbackFile = nextNodes.find((n) => n.type === 'file');
+    if (nextTabs.length === 0 && fallbackFile) {
+      setOpenTabIds([fallbackFile.id]);
+      setActiveFileId(fallbackFile.id);
+    } else {
+      setOpenTabIds(nextTabs);
+      if (toRemove.has(activeFileId) && nextTabs.length > 0) {
+        setActiveFileId(nextTabs[0]);
+      }
+    }
+  };
+
+  const handleUpdateFileContent = (content: string) => {
+    setNodes((prev) => prev.map((n) => (n.id === activeFileId ? { ...n, content } : n)));
+  };
+
+  const handleToggleBreakpoint = (filePath: string, line: number) => {
+    setBreakpoints((prev) => {
+      const exists = prev.find((b) => b.filePath === filePath && b.line === line);
+      if (exists) {
+        return prev.filter((b) => !(b.filePath === filePath && b.line === line));
+      }
+      return [
+        ...prev,
+        { id: `${filePath}:${line}`, filePath, line, enabled: true },
+      ];
+    });
+  };
+
+  const handleTemplateChange = (templateId: string) => {
+    const tpl = PROJECT_TEMPLATES.find((t) => t.id === templateId);
+    if (!tpl) return;
+    setSelectedTemplateId(templateId);
+    setStatus('idle');
+    setBreakpoints([]);
+    setAssembly(null);
+    const cloned = tpl.nodes.map((n) => ({ ...n }));
+    setNodes(cloned);
+    const main = cloned.find((n) => n.type === 'file' && n.name === 'main.asm') || cloned.find((n) => n.type === 'file')!;
+    setActiveFileId(main.id);
+    setOpenTabIds([main.id]);
+    machine.resetMachine(0x8000);
+    syncUiFromMachine(false);
+    appendLog('info', `Загружен шаблон: ${tpl.name}`);
+  };
+
+  const handleSaveProjectToPc = async () => {
+    const payload = JSON.stringify(
+      {
+        format: 'zxstudio-project',
+        version: 1,
+        savedAt: new Date().toISOString(),
+        nodes,
+        breakpoints,
+        activeFileId,
+        openTabIds,
+      },
+      null,
+      2
+    );
+
+    const defaultName = 'zxstudio-project.zxstudio.json';
+
+    // Prefer native Save As dialog when supported outside restricted iframes
+    const winWithPicker = window as unknown as {
+      showSaveFilePicker?: (opts: {
+        suggestedName?: string;
+        types?: { description: string; accept: Record<string, string[]> }[];
+      }) => Promise<{
+        name: string;
+        createWritable: () => Promise<{
+          write: (data: string) => Promise<void>;
+          close: () => Promise<void>;
+        }>;
+      }>;
+    };
+
+    if (typeof winWithPicker.showSaveFilePicker === 'function') {
+      try {
+        const handle = await winWithPicker.showSaveFilePicker({
+          suggestedName: defaultName,
+          types: [
+            {
+              description: 'Проект ZXstudio (.zxstudio.json)',
+              accept: { 'application/json': ['.zxstudio.json', '.json'] },
+            },
+          ],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(payload);
+        await writable.close();
+        appendLog('success', `Проект сохранён на ПК: ${handle.name}`);
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return; // User cancelled Save dialog
+        }
+        // Fallback to blob download below (e.g. iframe SecurityError)
+      }
+    }
+
+    const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = defaultName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    appendLog('success', `Проект скачан на ПК: ${defaultName}`);
+  };
+
+  const handleFileSelectedFromPc = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      if (file.name.toLowerCase().endsWith('.json')) {
+        const parsed = JSON.parse(text) as Partial<SavedWorkspace>;
+        if (!Array.isArray(parsed.nodes) || parsed.nodes.length === 0) {
+          appendLog('error', `Файл "${file.name}" не является корректным проектом ZXstudio.`);
+          return;
+        }
+        const fileIds = new Set(
+          parsed.nodes.filter((n) => n.type === 'file').map((n) => n.id)
+        );
+        if (fileIds.size === 0) {
+          appendLog('error', `В проекте "${file.name}" нет ни одного файла.`);
+          return;
+        }
+        const fallback =
+          parsed.nodes.find(
+            (n) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null
+          ) || parsed.nodes.find((n) => n.type === 'file')!;
+        const validTabs = Array.isArray(parsed.openTabIds)
+          ? parsed.openTabIds.filter((id) => fileIds.has(id))
+          : [];
+        const nextActive =
+          parsed.activeFileId && fileIds.has(parsed.activeFileId)
+            ? parsed.activeFileId
+            : fallback.id;
+
+        setStatus('idle');
+        setAssembly(null);
+        setNodes(parsed.nodes);
+        setBreakpoints(Array.isArray(parsed.breakpoints) ? parsed.breakpoints : []);
+        setActiveFileId(nextActive);
+        setOpenTabIds(validTabs.length > 0 ? validTabs : [nextActive]);
+        machine.resetMachine(0x8000);
+        syncUiFromMachine(false);
+        appendLog('success', `Проект загружен с ПК: ${file.name}`);
+      } else {
+        // Import single .asm file into project root
+        const existing = nodes.find(
+          (n) => n.type === 'file' && n.parentId === null && n.name === file.name
+        );
+        if (existing) {
+          setNodes((prev) =>
+            prev.map((n) => (n.id === existing.id ? { ...n, content: text } : n))
+          );
+          setActiveFileId(existing.id);
+          setOpenTabIds((prev) => (prev.includes(existing.id) ? prev : [...prev, existing.id]));
+        } else {
+          const newId = `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const newNode: ProjectNode = {
+            id: newId,
+            name: file.name,
+            type: 'file',
+            parentId: null,
+            content: text,
+          };
+          setNodes((prev) => [...prev, newNode]);
+          setActiveFileId(newId);
+          setOpenTabIds((prev) => [...prev, newId]);
+        }
+        appendLog('success', `Файл импортирован с ПК: ${file.name}`);
+      }
+    } catch (err) {
+      appendLog(
+        'error',
+        `Не удалось открыть файл "${file.name}": ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  };
+
+  const activeNode = nodes.find((n) => n.id === activeFileId) || firstFile;
+  const activeFilePath = filePathById.get(activeNode.id) || activeNode.name;
+
+  // Determine active debug line in the currently displayed file
+  const activeDebugLine = useMemo(() => {
+    if (status !== 'paused' && status !== 'halted') return null;
+    const loc = assembly?.sourceMap.get(cpuSnap.pc);
+    if (loc && loc.filePath === activeFilePath) return loc.line;
+    return null;
+  }, [status, assembly, cpuSnap.pc, activeFilePath]);
+
+  const errorFiles = useMemo(() => {
+    const s = new Set<string>();
+    if (assembly) {
+      for (const d of assembly.diagnostics) {
+        if (d.severity === 'error') s.add(d.filePath);
+      }
+    }
+    return s;
+  }, [assembly]);
+
+  const currentPcLabel = useMemo(() => {
+    const lbl = assembly?.addressToLabel.get(cpuSnap.pc);
+    return lbl ? `${lbl} ($${cpuSnap.pc.toString(16).toUpperCase().padStart(4, '0')})` : `PC: $${cpuSnap.pc.toString(16).toUpperCase().padStart(4, '0')}`;
+  }, [assembly, cpuSnap.pc]);
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0B0E14] text-slate-100">
+      {/* Top Bar: Brand — Debugger Controls — Primary Build & Run CTA */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[#232A3B] bg-[#0F131C] px-4">
+        {/* Zone 1: Brand + Project Template Selector */}
+        <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+            <div className="flex h-4 w-4 flex-col justify-between py-0.5" aria-hidden="true">
+              <span className="h-[2px] w-full bg-[#EF4444]" />
+              <span className="h-[2px] w-full bg-[#F59E0B]" />
+              <span className="h-[2px] w-full bg-[#10B981]" />
+              <span className="h-[2px] w-full bg-[#06B6D4]" />
+            </div>
+            <span className="text-base font-bold tracking-tight text-slate-100 whitespace-nowrap">
+              ZXstudio
+            </span>
+          </div>
+
+          <select
+            aria-label="Шаблон проекта"
+            value={selectedTemplateId}
+            onChange={(e) => handleTemplateChange(e.target.value)}
+            className="hidden sm:block rounded border border-[#232A3B] bg-[#0B0E14] px-2.5 py-1 text-xs text-slate-300 outline-none focus:border-sky-500"
+          >
+            {PROJECT_TEMPLATES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleSaveProjectToPc}
+              title="Сохранить проект на ПК (.zxstudio.json)"
+              className="flex items-center gap-1.5 rounded border border-[#232A3B] bg-[#0B0E14] px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-200 whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5 text-sky-400" />
+              <span className="hidden xl:inline">Сохранить</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Открыть проект (.zxstudio.json) или .asm файл с ПК"
+              className="flex items-center gap-1.5 rounded border border-[#232A3B] bg-[#0B0E14] px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-200 whitespace-nowrap shrink-0"
+            >
+              <Upload className="h-3.5 w-3.5 text-slate-400" />
+              <span className="hidden xl:inline">Открыть</span>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,.zxstudio.json,.asm,.txt"
+              onChange={handleFileSelectedFromPc}
+              className="hidden"
+            />
+          </div>
+        </div>
+
+        {/* Zone 2: Debugger Toolbar */}
+        <div className="flex items-center gap-1 rounded-md border border-[#232A3B] bg-[#0B0E14] p-1">
+          {status === 'running' ? (
+            <button
+              type="button"
+              onClick={handlePause}
+              title="Пауза (F5)"
+              className="flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/15 whitespace-nowrap shrink-0"
+            >
+              <Pause className="h-3.5 w-3.5" />
+              <span>Pause</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleContinue}
+              title="Продолжить выполнение (F5)"
+              className="flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/15 whitespace-nowrap shrink-0"
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>Continue</span>
+            </button>
+          )}
+
+          <div className="h-4 w-px bg-[#232A3B]" />
+
+          <button
+            type="button"
+            onClick={handleStepInto}
+            title="Step Into — шаг с заходом в CALL (F11)"
+            className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0"
+          >
+            <ArrowDownToLine className="h-3.5 w-3.5 text-sky-400" />
+            <span>Step</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleStepOver}
+            title="Step Over — шаг с обходом CALL/LDIR (F10)"
+            className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0"
+          >
+            <ArrowRightFromLine className="h-3.5 w-3.5 text-sky-400" />
+            <span>Step over</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleStepOut}
+            title="Step Out — выход из текущей подпрограммы (Shift+F11)"
+            className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0"
+          >
+            <ArrowUpFromLine className="h-3.5 w-3.5 text-sky-400" />
+            <span>Step out</span>
+          </button>
+
+          <div className="h-4 w-px bg-[#232A3B]" />
+
+          <button
+            type="button"
+            onClick={handleReset}
+            title="Сбросить CPU и память"
+            className="flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-400 transition-colors hover:bg-white/[0.07] hover:text-slate-100 whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Reset</span>
+          </button>
+        </div>
+
+        {/* Zone 3: Primary CTA Build & Run */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex lg:hidden items-center rounded border border-[#232A3B] bg-[#0B0E14] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setMobilePane('editor')}
+              className={`rounded px-2 py-1 whitespace-nowrap ${
+                mobilePane === 'editor' ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400'
+              }`}
+            >
+              Код
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobilePane('emulator')}
+              className={`rounded px-2 py-1 whitespace-nowrap ${
+                mobilePane === 'emulator' ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400'
+              }`}
+            >
+              Экран
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={handleBuildAndRun}
+            title="Собрать проект из main.asm и запустить (Ctrl+Enter / F9)"
+            className="flex items-center gap-2 rounded-md bg-sky-500 px-4 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-sky-400 whitespace-nowrap shrink-0"
+          >
+            <StepForward className="h-3.5 w-3.5" />
+            <span>Build and Run</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setHelpOpen(true)}
+            aria-label="Справка и горячие клавиши"
+            title="Справка и подсказки"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-[#232A3B] bg-[#0B0E14] text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 shrink-0"
+          >
+            <HelpCircle className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Split Workspace */}
+      <div ref={workspaceRef} className="flex flex-1 overflow-hidden">
+        {/* LEFT HALF: Project Tree + Assembly Editor + Output Console */}
+        <section
+          ref={leftSectionRef}
+          style={{ '--left-pane-w': `${layout.leftPct}%` } as React.CSSProperties}
+          className={`${
+            mobilePane === 'editor' ? 'flex' : 'hidden lg:flex'
+          } w-full lg:w-[var(--left-pane-w)] lg:shrink-0 flex-col overflow-hidden`}
+        >
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            {/* Project Explorer */}
+            <div
+              style={{ width: `${layout.treeWidth}px` }}
+              className="hidden sm:block shrink-0 overflow-hidden"
+            >
+              <FileTree
+                nodes={nodes}
+                activeFileId={activeNode.id}
+                onSelectFile={handleSelectFile}
+                onToggleFolder={handleToggleFolder}
+                onCreateNode={handleCreateNode}
+                onRenameNode={handleRenameNode}
+                onDeleteNode={handleDeleteNode}
+                getFilePath={(id) => filePathById.get(id) || ''}
+                errorFiles={errorFiles}
+              />
+            </div>
+
+            <div className="hidden sm:flex">
+              <ResizeHandle
+                direction="horizontal"
+                onDoubleClick={() => setLayout((l) => ({ ...l, treeWidth: DEFAULT_LAYOUT.treeWidth }))}
+                onDragStart={(e) => {
+                  const startX = e.clientX;
+                  const startW = layout.treeWidth;
+                  startDrag(e, 'col-resize', (ev) => {
+                    const next = Math.min(380, Math.max(130, startW + (ev.clientX - startX)));
+                    setLayout((l) => ({ ...l, treeWidth: next }));
+                  });
+                }}
+              />
+            </div>
+
+            {/* Editor Tabs + Code Editor */}
+            <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+              <div className="flex items-center overflow-x-auto border-b border-[#232A3B] bg-[#0F131C]">
+                {openTabIds.map((tid) => {
+                  const n = nodes.find((node) => node.id === tid);
+                  if (!n) return null;
+                  const fp = filePathById.get(tid) || n.name;
+                  const active = tid === activeNode.id;
+                  const hasErr = errorFiles.has(fp);
+                  return (
+                    <div
+                      key={tid}
+                      onClick={() => setActiveFileId(tid)}
+                      className={`group flex cursor-pointer items-center gap-2 border-r border-[#232A3B] px-3 py-2 text-xs font-mono transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-[#0B0E14] text-sky-300 border-t-2 border-t-sky-400'
+                          : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+                      }`}
+                    >
+                      <span className={hasErr ? 'text-rose-400' : ''}>{fp}</span>
+                      {openTabIds.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={(e) => handleCloseTab(tid, e)}
+                          className="rounded p-0.5 text-slate-500 hover:bg-white/10 hover:text-slate-200"
+                          aria-label={`Закрыть ${fp}`}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <AsmEditor
+                  filePath={activeFilePath}
+                  content={activeNode.content ?? ''}
+                  onChange={handleUpdateFileContent}
+                  breakpoints={breakpoints}
+                  onToggleBreakpoint={handleToggleBreakpoint}
+                  activeDebugLine={activeDebugLine}
+                  diagnostics={assembly?.diagnostics ?? []}
+                  allFilePaths={allFilePaths}
+                  projectSymbols={projectSymbols}
+                  jumpRequest={jumpRequest}
+                  onJumpToSource={jumpToSource}
+                />
+              </div>
+            </div>
+          </div>
+
+          <ResizeHandle
+            direction="vertical"
+            onDoubleClick={() =>
+              setLayout((l) => ({ ...l, consoleHeight: DEFAULT_LAYOUT.consoleHeight }))
+            }
+            onDragStart={(e) => {
+              const startY = e.clientY;
+              const startH = layout.consoleHeight;
+              const maxH = leftSectionRef.current
+                ? Math.max(160, leftSectionRef.current.clientHeight - 140)
+                : 440;
+              startDrag(e, 'row-resize', (ev) => {
+                const next = Math.min(maxH, Math.max(84, startH - (ev.clientY - startY)));
+                setLayout((l) => ({ ...l, consoleHeight: next }));
+              });
+            }}
+          />
+
+          {/* Output Console */}
+          <div style={{ height: `${layout.consoleHeight}px` }} className="shrink-0 overflow-hidden">
+            <ConsolePanel
+              logs={logs}
+              diagnostics={assembly?.diagnostics ?? []}
+              symbols={assembly?.symbols ?? {}}
+              onJumpToSource={jumpToSource}
+              onClearLogs={() => setLogs([])}
+            />
+          </div>
+        </section>
+
+        {/* Main Center Splitter between Code (Left) & Emulator/Debugger (Right) */}
+        <div className="hidden lg:flex">
+          <ResizeHandle
+            direction="horizontal"
+            onDoubleClick={() => setLayout((l) => ({ ...l, leftPct: DEFAULT_LAYOUT.leftPct }))}
+            onDragStart={(e) => {
+              const ws = workspaceRef.current;
+              if (!ws) return;
+              const rect = ws.getBoundingClientRect();
+              startDrag(e, 'col-resize', (ev) => {
+                const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+                const clamped = Math.min(78, Math.max(25, pct));
+                setLayout((l) => ({ ...l, leftPct: Number(clamped.toFixed(2)) }));
+              });
+            }}
+          />
+        </div>
+
+        {/* RIGHT HALF: ZX Spectrum Emulator Screen + Live Debugger Inspector */}
+        <section
+          ref={rightSectionRef}
+          className={`${
+            mobilePane === 'emulator' ? 'flex' : 'hidden lg:flex'
+          } min-w-0 flex-1 flex-col overflow-hidden bg-[#0F131C]`}
+        >
+          <div style={{ height: `${layout.screenHeight}px` }} className="shrink-0 overflow-hidden">
+            <EmulatorScreen
+              canvasRef={canvasRef}
+              borderColorIndex={cpuSnap.border}
+              status={status}
+              tStates={cpuSnap.tStates}
+              audioMuted={audioMuted}
+              onToggleAudio={() => {
+                const next = !audioMuted;
+                setAudioMuted(next);
+                machine.setAudioMuted(next);
+              }}
+              onKeyInput={(code, pressed) => machine.setKey(code, pressed)}
+            />
+          </div>
+
+          <ResizeHandle
+            direction="vertical"
+            onDoubleClick={() =>
+              setLayout((l) => ({ ...l, screenHeight: DEFAULT_LAYOUT.screenHeight }))
+            }
+            onDragStart={(e) => {
+              const startY = e.clientY;
+              const startH = layout.screenHeight;
+              const maxH = rightSectionRef.current
+                ? Math.max(220, rightSectionRef.current.clientHeight - 150)
+                : 560;
+              startDrag(e, 'row-resize', (ev) => {
+                const next = Math.min(maxH, Math.max(180, startH + (ev.clientY - startY)));
+                setLayout((l) => ({ ...l, screenHeight: next }));
+              });
+            }}
+          />
+
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <DebuggerPanel
+              cpu={cpuSnap}
+              prevCpu={prevCpuSnap}
+              memory={machine.memory}
+              recentWrites={machine.recentWrites}
+              writeSeq={machine.writeSeq}
+              callStack={callStack}
+              entryPoint={assembly?.entryPoint ?? 0x8000}
+              onJumpToSource={jumpToSource}
+              currentInstructionText={currentPcLabel}
+            />
+          </div>
+        </section>
+      </div>
+
+      <HelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
+    </div>
+  );
+}
