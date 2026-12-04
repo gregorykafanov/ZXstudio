@@ -630,7 +630,7 @@ function encodeInstruction(
     if ([0x00, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38].includes(v)) {
       return { bytes: [0xc7 | v] };
     }
-    return { bytes: [], error: `Недопустимый вектор RST $${v.toString(16)}` };
+    return { bytes: [], error: `Недопустимый вектор RST #${v.toString(16)}` };
   }
 
   // RET [cc]

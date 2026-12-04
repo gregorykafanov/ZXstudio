@@ -170,7 +170,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
                 >
                   <span className="truncate text-slate-300">{name}</span>
                   <span className="shrink-0 text-emerald-300">
-                    ${val.toString(16).toUpperCase().padStart(4, '0')}
+                    #{val.toString(16).toUpperCase().padStart(4, '0')}
                   </span>
                 </div>
               ))

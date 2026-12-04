@@ -172,7 +172,7 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
             {/* Flags Strip */}
             <div className="rounded-md border border-[#232A3B] bg-[#0B0E14] p-2.5">
               <div className="mb-2 flex items-center justify-between text-[11px] text-slate-400">
-                <span className="font-medium text-slate-300">Флаги процессора (F = ${hex2(cpu.f)})</span>
+                <span className="font-medium text-slate-300">Флаги процессора (F = #{hex2(cpu.f)})</span>
                 <span className="font-mono tabular-nums">
                   {cpu.iff1 ? 'EI (Прерывания вкл)' : 'DI (Прерывания выкл)'} · IM {cpu.im}
                 </span>
@@ -214,15 +214,15 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
                   <div className="flex items-baseline justify-between">
                     <span className="text-xs font-semibold text-slate-300">{r.name}</span>
                     <span className="font-mono text-sm font-semibold text-slate-100 tabular-nums">
-                      ${hex4(r.val)}
+                      #{hex4(r.val)}
                     </span>
                   </div>
                   <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-400 tabular-nums">
                     <span>
-                      {r.hi}: <span className="text-slate-200">${hex2(r.hiVal)}</span>
+                      {r.hi}: <span className="text-slate-200">#{hex2(r.hiVal)}</span>
                     </span>
                     <span>
-                      {r.lo}: <span className="text-slate-200">${hex2(r.loVal)}</span>
+                      {r.lo}: <span className="text-slate-200">#{hex2(r.loVal)}</span>
                     </span>
                     <span className="text-slate-500">{r.val}</span>
                   </div>
@@ -244,7 +244,7 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
                 >
                   <div className="text-[11px] text-slate-400">{r.name}</div>
                   <div className={`font-mono text-xs font-semibold tabular-nums ${r.accent}`}>
-                    ${hex4(r.val)}
+                    #{hex4(r.val)}
                   </div>
                 </div>
               ))}
@@ -254,14 +254,14 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#232A3B] bg-[#0B0E14] px-2.5 py-2 font-mono text-[11px] text-slate-400 tabular-nums">
               {altRegs.map((r) => (
                 <span key={r.name}>
-                  {r.name} <span className="text-slate-200">${hex4(r.val)}</span>
+                  {r.name} <span className="text-slate-200">#{hex4(r.val)}</span>
                 </span>
               ))}
               <span>
-                I <span className="text-slate-200">${hex2(cpu.i)}</span>
+                I <span className="text-slate-200">#{hex2(cpu.i)}</span>
               </span>
               <span>
-                R <span className="text-slate-200">${hex2(cpu.r)}</span>
+                R <span className="text-slate-200">#{hex2(cpu.r)}</span>
               </span>
             </div>
           </div>
@@ -305,13 +305,13 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
                             {frame.targetLabel}
                           </span>
                           <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                            (${hex4(frame.targetAddr)})
+                            (#{hex4(frame.targetAddr)})
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400 font-mono tabular-nums">
                           <span>{frame.kind}</span>
                           <span>·</span>
-                          <span>RET → ${hex4(frame.returnAddr)}</span>
+                          <span>RET → #{hex4(frame.returnAddr)}</span>
                         </div>
                       </div>
 
@@ -339,7 +339,7 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
             <div className="rounded-md border border-[#232A3B] bg-[#0B0E14] p-2.5">
               <div className="mb-2 flex items-center justify-between text-xs">
                 <span className="font-semibold text-slate-300">Вершина стека в RAM (SP)</span>
-                <span className="font-mono text-amber-300 tabular-nums">SP = ${hex4(cpu.sp)}</span>
+                <span className="font-mono text-amber-300 tabular-nums">SP = #{hex4(cpu.sp)}</span>
               </div>
               <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px] tabular-nums">
                 {stackWords.map((w, i) => (
@@ -351,8 +351,8 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
                         : 'border-[#232A3B] bg-[#121620] text-slate-300'
                     }`}
                   >
-                    <span className="text-slate-500">${hex4(w.addr)}</span>
-                    <span className="font-semibold">${hex4(w.val)}</span>
+                    <span className="text-slate-500">#{hex4(w.addr)}</span>
+                    <span className="font-semibold">#{hex4(w.val)}</span>
                   </div>
                 ))}
               </div>
@@ -365,7 +365,7 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
             {/* Memory Dump Controls + "Зачем нужен?" helper */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <form onSubmit={handleMemSubmit} className="flex items-center gap-1">
-                <span className="font-mono text-xs text-slate-400">$</span>
+                <span className="font-mono text-xs text-slate-400">#</span>
                 <input
                   type="text"
                   value={memInput}
@@ -415,17 +415,17 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
             {showMemHelp && (
               <div className="rounded-md border border-[#232A3B] bg-[#0B0E14] p-2.5 text-[11px] leading-relaxed text-slate-300">
                 <p className="font-semibold text-slate-100 mb-1">
-                  Дамп памяти показывает реальное содержимое 64 КБ ОЗУ/ПЗУ ZX Spectrum:
+                  Дамп памяти ZX Spectrum 48K (48 КБ ОЗУ #4000–#FFFF и 16 КБ ПЗУ #0000–#3FFF):
                 </p>
                 <ul className="space-y-0.5 text-slate-400">
                   <li>
-                    <span className="font-mono text-sky-300">$4000–$57FF</span> — пиксели экрана (VRAM): видно, какие байты рисуют графику.
+                    <span className="font-mono text-sky-300">#4000–#57FF</span> — пиксели экрана (VRAM): видно, какие байты рисуют графику.
                   </li>
                   <li>
-                    <span className="font-mono text-sky-300">$5800–$5AFF</span> — цветовые атрибуты (32×24 клетки: чернила, бумага, яркость).
+                    <span className="font-mono text-sky-300">#5800–#5AFF</span> — цветовые атрибуты (32×24 клетки: чернила, бумага, яркость).
                   </li>
                   <li>
-                    <span className="font-mono text-sky-300">${hex4(entryPoint)}</span> — машинный код вашей программы и таблицы спрайтов.
+                    <span className="font-mono text-sky-300">#{hex4(entryPoint)}</span> — машинный код вашей программы и таблицы спрайтов.
                   </li>
                   <li>
                     Цвета ячеек: <span className="text-sky-300">PC</span> (текущая инструкция),{' '}
@@ -440,9 +440,9 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
             {/* Quick region presets */}
             <div className="flex flex-wrap items-center gap-1">
               {[
-                { label: 'VRAM $4000', addr: 0x4000 },
-                { label: 'Атрибуты $5800', addr: 0x5800 },
-                { label: `Код $${hex4(entryPoint)}`, addr: entryPoint },
+                { label: 'VRAM #4000', addr: 0x4000 },
+                { label: 'Атрибуты #5800', addr: 0x5800 },
+                { label: `Код #${hex4(entryPoint)}`, addr: entryPoint },
                 { label: 'PC', addr: cpu.pc },
                 { label: 'SP', addr: cpu.sp },
                 { label: 'HL', addr: hlAddr },
@@ -467,7 +467,7 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
                     key={rowAddr}
                     className="flex items-center gap-2 py-0.5 leading-tight hover:bg-white/[0.02]"
                   >
-                    <span className="w-12 shrink-0 text-slate-500">${hex4(rowAddr)}</span>
+                    <span className="w-12 shrink-0 text-slate-500">#{hex4(rowAddr)}</span>
                     <div className="flex items-center gap-1">
                       {Array.from({ length: 8 }).map((__, colIdx) => {
                         const a = (rowAddr + colIdx) & 0xffff;
@@ -488,7 +488,7 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
                         return (
                           <span
                             key={colIdx}
-                            title={`$${hex4(a)} = $${hex2(val)} (${val})`}
+                            title={`#${hex4(a)} = #${hex2(val)} (${val})`}
                             className={`w-5 text-center ${cellCls}`}
                           >
                             {hex2(val)}

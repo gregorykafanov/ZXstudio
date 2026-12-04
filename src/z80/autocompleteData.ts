@@ -55,9 +55,9 @@ export const Z80_INSTRUCTIONS: AutocompleteItem[] = [
   { label: 'CALL', kind: 'instruction', detail: 'CALL [cc,] nn — Вызов подпрограммы (сохраняет PC в стек)' },
   { label: 'RET', kind: 'instruction', detail: 'RET [cc] — Возврат из подпрограммы' },
   { label: 'RETI', kind: 'instruction', detail: 'RETI — Возврат из прерывания' },
-  { label: 'RST', kind: 'instruction', detail: 'RST $00..$38 — Быстрый вызов вектора ПЗУ' },
+  { label: 'RST', kind: 'instruction', detail: 'RST #00..#38 — Быстрый вызов вектора ПЗУ' },
   { label: 'IN', kind: 'instruction', detail: 'IN A, (n) / IN r, (C) — Чтение из порта ввода/вывода' },
-  { label: 'OUT', kind: 'instruction', detail: 'OUT (n), A / OUT (C), r — Запись в порт (напр. $FE бордюр)' },
+  { label: 'OUT', kind: 'instruction', detail: 'OUT (n), A / OUT (C), r — Запись в порт (напр. #FE бордюр)' },
 ];
 
 export const Z80_DIRECTIVES: AutocompleteItem[] = [

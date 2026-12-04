@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownToLine,
-  ArrowRightFromLine,
+  ArrowRight,
   ArrowUpFromLine,
-  Download,
+  Binary,
+  FolderKanban,
   HelpCircle,
+  Moon,
   Pause,
   Play,
   RotateCcw,
   StepForward,
+  Sun,
   Upload,
   X,
 } from 'lucide-react';
@@ -18,10 +20,13 @@ import { DebuggerPanel } from './components/DebuggerPanel';
 import { EmulatorScreen } from './components/EmulatorScreen';
 import { FileTree } from './components/FileTree';
 import { HelpModal } from './components/HelpModal';
+import { NumberConverterModal } from './components/NumberConverterModal';
+import { ProjectModal } from './components/ProjectModal';
 import { ResizeHandle } from './components/ResizeHandle';
 import { DEMO_PROJECT_NODES, PROJECT_TEMPLATES } from './fs/defaultProject';
 import {
   AssemblyResult,
+  BootMode,
   Breakpoint,
   CallFrame,
   CompileDiagnostic,
@@ -37,13 +42,27 @@ const STORAGE_KEY_NODES = 'zxstudio_project_nodes_v1';
 const STORAGE_KEY_BPS = 'zxstudio_breakpoints_v1';
 const STORAGE_KEY_LAYOUT = 'zxstudio_layout_v1';
 const STORAGE_KEY_WORKSPACE = 'zxstudio_workspace_v2';
+const STORAGE_KEY_BOOT_MODE = 'zxstudio_boot_mode_v1';
+const STORAGE_KEY_THEME = 'zxstudio_theme_v1';
 
 interface SavedWorkspace {
+  projectName: string;
   nodes: ProjectNode[];
   breakpoints: Breakpoint[];
   activeFileId: string;
   openTabIds: string[];
   selectedTemplateId: string;
+}
+
+function getProjectFileName(projectName: string): string {
+  const cleaned = projectName
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
+    .replace(/\.zxstudio\.json$/i, '')
+    .replace(/\.json$/i, '')
+    .trim();
+  const base = cleaned || 'zxstudio-project';
+  return `${base}.zxstudio.json`;
 }
 
 function loadInitialWorkspace(): SavedWorkspace {
@@ -64,6 +83,9 @@ function loadInitialWorkspace(): SavedWorkspace {
             ? parsed.activeFileId
             : fallback.id;
         return {
+          projectName: typeof parsed.projectName === 'string' && parsed.projectName.trim()
+            ? parsed.projectName
+            : 'zxstudio-project',
           nodes: parsed.nodes,
           breakpoints: Array.isArray(parsed.breakpoints) ? parsed.breakpoints : [],
           activeFileId,
@@ -84,6 +106,7 @@ function loadInitialWorkspace(): SavedWorkspace {
           nodes.find((n: ProjectNode) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null) ||
           nodes.find((n: ProjectNode) => n.type === 'file')!;
         return {
+          projectName: 'zxstudio-project',
           nodes,
           breakpoints: Array.isArray(breakpoints) ? breakpoints : [],
           activeFileId: fallback.id,
@@ -100,6 +123,7 @@ function loadInitialWorkspace(): SavedWorkspace {
     DEMO_PROJECT_NODES.find((n) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null) ||
     DEMO_PROJECT_NODES[0];
   return {
+    projectName: 'zxstudio-project',
     nodes: DEMO_PROJECT_NODES,
     breakpoints: [],
     activeFileId: main.id,
@@ -152,11 +176,22 @@ export default function App() {
     [nodes]
   );
 
+  const [projectName, setProjectName] = useState<string>(initialWs.projectName);
   const [activeFileId, setActiveFileId] = useState<string>(initialWs.activeFileId);
   const [openTabIds, setOpenTabIds] = useState<string[]>(initialWs.openTabIds);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(initialWs.selectedTemplateId);
   const [mobilePane, setMobilePane] = useState<'editor' | 'emulator'>('editor');
   const [helpOpen, setHelpOpen] = useState(false);
+  const [converterOpen, setConverterOpen] = useState(false);
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_THEME) === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
 
   const [layout, setLayout] = useState<LayoutSizes>(() => {
     try {
@@ -183,6 +218,17 @@ export default function App() {
     }
   }, [layout]);
 
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', theme === 'dark');
+    root.classList.toggle('light', theme === 'light');
+    try {
+      localStorage.setItem(STORAGE_KEY_THEME, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
   const startDrag = useCallback(
     (
       e: React.PointerEvent<HTMLDivElement>,
@@ -207,8 +253,9 @@ export default function App() {
     []
   );
 
-  // Persist complete project workspace (files, tabs, active file, template, breakpoints)
+  // Persist complete project workspace (name, files, tabs, active file, template, breakpoints)
   const workspaceSnapshotRef = useRef<SavedWorkspace>({
+    projectName,
     nodes,
     breakpoints,
     activeFileId,
@@ -216,6 +263,7 @@ export default function App() {
     selectedTemplateId,
   });
   workspaceSnapshotRef.current = {
+    projectName,
     nodes,
     breakpoints,
     activeFileId,
@@ -236,7 +284,7 @@ export default function App() {
 
   useEffect(() => {
     flushWorkspace();
-  }, [nodes, breakpoints, activeFileId, openTabIds, selectedTemplateId, flushWorkspace]);
+  }, [projectName, nodes, breakpoints, activeFileId, openTabIds, selectedTemplateId, flushWorkspace]);
 
   useEffect(() => {
     const onUnload = () => flushWorkspace();
@@ -271,6 +319,25 @@ export default function App() {
   const [audioMuted, setAudioMuted] = useState(true);
 
   const [logs, setLogs] = useState<ConsoleEntry[]>([]);
+  const [bootMode, setBootMode] = useState<BootMode>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_BOOT_MODE);
+      if (saved === 'fast' || saved === 'rom') return saved;
+    } catch {
+      // ignore
+    }
+    return 'rom';
+  });
+  const bootModeRef = useRef<BootMode>(bootMode);
+  bootModeRef.current = bootMode;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_BOOT_MODE, bootMode);
+    } catch {
+      // ignore
+    }
+  }, [bootMode]);
   const [jumpRequest, setJumpRequest] = useState<{
     filePath: string;
     line: number;
@@ -421,7 +488,11 @@ export default function App() {
 
   // Initial screen render on mount
   useEffect(() => {
-    machine.resetMachine(0x8000);
+    if (bootModeRef.current === 'rom') {
+      machine.bootRomToBasicReady(90);
+    } else {
+      machine.resetMachine(0x8000);
+    }
     syncUiFromMachine(false);
   }, [machine, syncUiFromMachine]);
 
@@ -460,7 +531,7 @@ export default function App() {
       return;
     }
 
-    machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap);
+    machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap, bootMode);
     // Sync breakpoint address set immediately before running
     const bpSet = new Set<number>();
     for (const bp of breakpoints) {
@@ -470,9 +541,10 @@ export default function App() {
     }
     bpAddrSetRef.current = bpSet;
 
+    const modeLabel = bootMode === 'rom' ? 'ROM BASIC Ready → CALL' : 'Fast Boot → JP';
     appendLog(
       'success',
-      `Сборка успешна: ${res.totalBytes} байт, старт $${res.entryPoint
+      `Сборка успешна: ${res.totalBytes} байт, ${modeLabel} #${res.entryPoint
         .toString(16)
         .toUpperCase()
         .padStart(4, '0')}, символов: ${Object.keys(res.symbols).length}`
@@ -481,11 +553,12 @@ export default function App() {
     setPrevCpuSnap(null);
     setStatus('running');
     syncUiFromMachine(false);
-  }, [compileCurrentProject, machine, breakpoints, appendLog, jumpToSource, syncUiFromMachine]);
+  }, [compileCurrentProject, machine, breakpoints, bootMode, appendLog, jumpToSource, syncUiFromMachine]);
 
   // Pause
   const handlePause = useCallback(() => {
-    while (machine.cpu.pc === 0x0038 || machine.cpu.pc === 0x0039) {
+    let guard = 0;
+    while (machine.callStack.some((f) => f.kind === 'INT') && guard++ < 2000) {
       machine.cpu.step();
     }
     setStatus('paused');
@@ -494,7 +567,7 @@ export default function App() {
     if (loc) jumpToSource(loc.filePath, loc.line);
     appendLog(
       'info',
-      `Пауза на $${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
+      `Пауза на #${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
       loc?.filePath,
       loc?.line
     );
@@ -517,7 +590,9 @@ export default function App() {
   const handleReset = useCallback(() => {
     const res = assemblyRef.current;
     if (res && res.success) {
-      machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap);
+      machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap, bootMode);
+    } else if (bootMode === 'rom') {
+      machine.bootRomToBasicReady(90);
     } else {
       machine.resetMachine(0x8000);
     }
@@ -527,7 +602,7 @@ export default function App() {
     const loc = res?.sourceMap.get(machine.cpu.pc);
     if (loc) jumpToSource(loc.filePath, loc.line);
     appendLog('info', 'Процессор и память сброшены.');
-  }, [machine, syncUiFromMachine, jumpToSource, appendLog]);
+  }, [machine, bootMode, syncUiFromMachine, jumpToSource, appendLog]);
 
   // Ensure compiled before single-stepping if idle
   const ensureReadyForDebug = useCallback((): boolean => {
@@ -542,10 +617,10 @@ export default function App() {
       }
       return false;
     }
-    machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap);
+    machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap, bootMode);
     syncUiFromMachine(false);
     return true;
-  }, [compileCurrentProject, machine, syncUiFromMachine, appendLog, jumpToSource]);
+  }, [compileCurrentProject, machine, bootMode, syncUiFromMachine, appendLog, jumpToSource]);
 
   // Step Into (1 Z80 instruction)
   const handleStepInto = useCallback(() => {
@@ -558,10 +633,10 @@ export default function App() {
     } else {
       machine.cpu.step();
     }
-    // If stepped into IM1 ISR $0038, step out of the 2-byte EI;RET stub automatically
-    if (machine.cpu.pc === 0x0038) {
-      machine.cpu.step(); // EI
-      machine.cpu.step(); // RET
+    // Step out of the 48K ROM IM1 ISR ($0038) automatically so user lands back in ASM code
+    let guard = 0;
+    while (machine.callStack.some((f) => f.kind === 'INT') && guard++ < 2000) {
+      machine.cpu.step();
     }
 
     setStatus(machine.cpu.halted && !machine.cpu.iff1 ? 'halted' : 'paused');
@@ -606,7 +681,7 @@ export default function App() {
     if (hitBp) {
       appendLog(
         'warning',
-        `Точка останова во время Step Over ($${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')})`,
+        `Точка останова во время Step Over (#${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')})`,
         loc?.filePath,
         loc?.line
       );
@@ -647,7 +722,7 @@ export default function App() {
     if (hitBp) {
       appendLog(
         'warning',
-        `Точка останова во время Step Out ($${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')})`,
+        `Точка останова во время Step Out (#${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')})`,
         loc?.filePath,
         loc?.line
       );
@@ -686,7 +761,7 @@ export default function App() {
         if (loc) jumpToSource(loc.filePath, loc.line);
         appendLog(
           'warning',
-          `Точка останова: $${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
+          `Точка останова: #${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
           loc?.filePath,
           loc?.line
         );
@@ -844,16 +919,44 @@ export default function App() {
     const main = cloned.find((n) => n.type === 'file' && n.name === 'main.asm') || cloned.find((n) => n.type === 'file')!;
     setActiveFileId(main.id);
     setOpenTabIds([main.id]);
-    machine.resetMachine(0x8000);
+    if (bootMode === 'rom') {
+      machine.bootRomToBasicReady(90);
+    } else {
+      machine.resetMachine(0x8000);
+    }
     syncUiFromMachine(false);
     appendLog('info', `Загружен шаблон: ${tpl.name}`);
   };
 
+  const handleChangeBootMode = useCallback(
+    (mode: BootMode) => {
+      setBootMode(mode);
+      const label =
+        mode === 'rom'
+          ? 'Старт через ROM (BASIC Ready)'
+          : 'Чистый старт (Fast Boot)';
+      if (statusRef.current === 'idle') {
+        if (mode === 'rom') {
+          machine.bootRomToBasicReady(90);
+        } else {
+          machine.resetMachine(0x8000);
+        }
+        syncUiFromMachine(false);
+        appendLog('info', `Режим запуска: ${label}.`);
+      } else {
+        appendLog('info', `Режим запуска: ${label} (применится при Build and Run или Reset).`);
+      }
+    },
+    [machine, syncUiFromMachine, appendLog]
+  );
+
   const handleSaveProjectToPc = async () => {
+    const fileName = getProjectFileName(projectName);
     const payload = JSON.stringify(
       {
         format: 'zxstudio-project',
         version: 1,
+        projectName: projectName.trim() || 'zxstudio-project',
         savedAt: new Date().toISOString(),
         nodes,
         breakpoints,
@@ -863,8 +966,6 @@ export default function App() {
       null,
       2
     );
-
-    const defaultName = 'zxstudio-project.zxstudio.json';
 
     // Prefer native Save As dialog when supported outside restricted iframes
     const winWithPicker = window as unknown as {
@@ -883,7 +984,7 @@ export default function App() {
     if (typeof winWithPicker.showSaveFilePicker === 'function') {
       try {
         const handle = await winWithPicker.showSaveFilePicker({
-          suggestedName: defaultName,
+          suggestedName: fileName,
           types: [
             {
               description: 'Проект ZXstudio (.zxstudio.json)',
@@ -908,90 +1009,133 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = defaultName;
+    a.download = fileName;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    appendLog('success', `Проект скачан на ПК: ${defaultName}`);
+    appendLog('success', `Проект скачан на ПК: ${fileName}`);
   };
+
+  const importFileFromPc = useCallback(
+    async (file: File) => {
+      const lower = file.name.toLowerCase();
+      const isJson = lower.endsWith('.json');
+      const isAsm =
+        lower.endsWith('.asm') ||
+        lower.endsWith('.txt') ||
+        lower.endsWith('.inc') ||
+        lower.endsWith('.s');
+
+      if (!isJson && !isAsm) {
+        appendLog(
+          'error',
+          `Формат файла "${file.name}" не поддерживается. Перетащите .zxstudio.json / .json проект или .asm файл.`
+        );
+        return;
+      }
+
+      try {
+        const text = await file.text();
+        if (isJson) {
+          const parsed = JSON.parse(text) as Partial<SavedWorkspace>;
+          if (!Array.isArray(parsed.nodes) || parsed.nodes.length === 0) {
+            appendLog('error', `Файл "${file.name}" не является корректным проектом ZXstudio.`);
+            return;
+          }
+          const fileIds = new Set(
+            parsed.nodes.filter((n) => n.type === 'file').map((n) => n.id)
+          );
+          if (fileIds.size === 0) {
+            appendLog('error', `В проекте "${file.name}" нет ни одного файла.`);
+            return;
+          }
+          const fallback =
+            parsed.nodes.find(
+              (n) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null
+            ) || parsed.nodes.find((n) => n.type === 'file')!;
+          const validTabs = Array.isArray(parsed.openTabIds)
+            ? parsed.openTabIds.filter((id) => fileIds.has(id))
+            : [];
+          const nextActive =
+            parsed.activeFileId && fileIds.has(parsed.activeFileId)
+              ? parsed.activeFileId
+              : fallback.id;
+          const loadedName =
+            typeof parsed.projectName === 'string' && parsed.projectName.trim()
+              ? parsed.projectName.trim()
+              : file.name.replace(/\.zxstudio\.json$/i, '').replace(/\.json$/i, '') ||
+                'zxstudio-project';
+
+          setStatus('idle');
+          setAssembly(null);
+          setProjectName(loadedName);
+          setNodes(parsed.nodes);
+          setBreakpoints(Array.isArray(parsed.breakpoints) ? parsed.breakpoints : []);
+          setActiveFileId(nextActive);
+          setOpenTabIds(validTabs.length > 0 ? validTabs : [nextActive]);
+          if (bootMode === 'rom') {
+            machine.bootRomToBasicReady(90);
+          } else {
+            machine.resetMachine(0x8000);
+          }
+          syncUiFromMachine(false);
+          setProjectModalOpen(false);
+          appendLog('success', `Проект загружен с ПК: ${file.name}`);
+        } else {
+          // Import single .asm file into project root
+          const existing = nodes.find(
+            (n) => n.type === 'file' && n.parentId === null && n.name === file.name
+          );
+          if (existing) {
+            setNodes((prev) =>
+              prev.map((n) => (n.id === existing.id ? { ...n, content: text } : n))
+            );
+            setActiveFileId(existing.id);
+            setOpenTabIds((prev) => (prev.includes(existing.id) ? prev : [...prev, existing.id]));
+          } else {
+            const newId = `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const newNode: ProjectNode = {
+              id: newId,
+              name: file.name,
+              type: 'file',
+              parentId: null,
+              content: text,
+            };
+            setNodes((prev) => [...prev, newNode]);
+            setActiveFileId(newId);
+            setOpenTabIds((prev) => [...prev, newId]);
+          }
+          appendLog('success', `Файл импортирован с ПК: ${file.name}`);
+        }
+      } catch (err) {
+        appendLog(
+          'error',
+          `Не удалось открыть файл "${file.name}": ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+    },
+    [bootMode, machine, nodes, appendLog, syncUiFromMachine]
+  );
 
   const handleFileSelectedFromPc = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-
-    try {
-      const text = await file.text();
-      if (file.name.toLowerCase().endsWith('.json')) {
-        const parsed = JSON.parse(text) as Partial<SavedWorkspace>;
-        if (!Array.isArray(parsed.nodes) || parsed.nodes.length === 0) {
-          appendLog('error', `Файл "${file.name}" не является корректным проектом ZXstudio.`);
-          return;
-        }
-        const fileIds = new Set(
-          parsed.nodes.filter((n) => n.type === 'file').map((n) => n.id)
-        );
-        if (fileIds.size === 0) {
-          appendLog('error', `В проекте "${file.name}" нет ни одного файла.`);
-          return;
-        }
-        const fallback =
-          parsed.nodes.find(
-            (n) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null
-          ) || parsed.nodes.find((n) => n.type === 'file')!;
-        const validTabs = Array.isArray(parsed.openTabIds)
-          ? parsed.openTabIds.filter((id) => fileIds.has(id))
-          : [];
-        const nextActive =
-          parsed.activeFileId && fileIds.has(parsed.activeFileId)
-            ? parsed.activeFileId
-            : fallback.id;
-
-        setStatus('idle');
-        setAssembly(null);
-        setNodes(parsed.nodes);
-        setBreakpoints(Array.isArray(parsed.breakpoints) ? parsed.breakpoints : []);
-        setActiveFileId(nextActive);
-        setOpenTabIds(validTabs.length > 0 ? validTabs : [nextActive]);
-        machine.resetMachine(0x8000);
-        syncUiFromMachine(false);
-        appendLog('success', `Проект загружен с ПК: ${file.name}`);
-      } else {
-        // Import single .asm file into project root
-        const existing = nodes.find(
-          (n) => n.type === 'file' && n.parentId === null && n.name === file.name
-        );
-        if (existing) {
-          setNodes((prev) =>
-            prev.map((n) => (n.id === existing.id ? { ...n, content: text } : n))
-          );
-          setActiveFileId(existing.id);
-          setOpenTabIds((prev) => (prev.includes(existing.id) ? prev : [...prev, existing.id]));
-        } else {
-          const newId = `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-          const newNode: ProjectNode = {
-            id: newId,
-            name: file.name,
-            type: 'file',
-            parentId: null,
-            content: text,
-          };
-          setNodes((prev) => [...prev, newNode]);
-          setActiveFileId(newId);
-          setOpenTabIds((prev) => [...prev, newId]);
-        }
-        appendLog('success', `Файл импортирован с ПК: ${file.name}`);
-      }
-    } catch (err) {
-      appendLog(
-        'error',
-        `Не удалось открыть файл "${file.name}": ${
-          err instanceof Error ? err.message : String(err)
-        }`
-      );
-    }
+    await importFileFromPc(file);
   };
+
+  useEffect(() => {
+    const resetDrag = () => setIsDraggingFile(false);
+    window.addEventListener('dragend', resetDrag);
+    window.addEventListener('blur', resetDrag);
+    return () => {
+      window.removeEventListener('dragend', resetDrag);
+      window.removeEventListener('blur', resetDrag);
+    };
+  }, []);
 
   const activeNode = nodes.find((n) => n.id === activeFileId) || firstFile;
   const activeFilePath = filePathById.get(activeNode.id) || activeNode.name;
@@ -1016,14 +1160,28 @@ export default function App() {
 
   const currentPcLabel = useMemo(() => {
     const lbl = assembly?.addressToLabel.get(cpuSnap.pc);
-    return lbl ? `${lbl} ($${cpuSnap.pc.toString(16).toUpperCase().padStart(4, '0')})` : `PC: $${cpuSnap.pc.toString(16).toUpperCase().padStart(4, '0')}`;
+    return lbl ? `${lbl} (#${cpuSnap.pc.toString(16).toUpperCase().padStart(4, '0')})` : `PC: #${cpuSnap.pc.toString(16).toUpperCase().padStart(4, '0')}`;
   }, [assembly, cpuSnap.pc]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0B0E14] text-slate-100">
+    <div
+      onDragEnter={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          setIsDraggingFile(true);
+        }
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      }}
+      className="flex h-screen w-screen flex-col overflow-hidden bg-[#0B0E14] text-slate-100"
+    >
       {/* Top Bar: Brand — Debugger Controls — Primary Build & Run CTA */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[#232A3B] bg-[#0F131C] px-4">
-        {/* Zone 1: Brand + Project Template Selector */}
+        {/* Zone 1: Brand + Project Button */}
         <div className="flex items-center gap-4 shrink-0">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <div className="flex h-4 w-4 flex-col justify-between py-0.5" aria-hidden="true">
@@ -1037,46 +1195,23 @@ export default function App() {
             </span>
           </div>
 
-          <select
-            aria-label="Шаблон проекта"
-            value={selectedTemplateId}
-            onChange={(e) => handleTemplateChange(e.target.value)}
-            className="hidden sm:block rounded border border-[#232A3B] bg-[#0B0E14] px-2.5 py-1 text-xs text-slate-300 outline-none focus:border-sky-500"
+          <button
+            type="button"
+            onClick={() => setProjectModalOpen(true)}
+            title={`Управление проектом: ${projectName || 'zxstudio-project'}`}
+            className="flex items-center gap-1.5 rounded-md border border-[#232A3B] bg-[#0B0E14] px-3 py-1 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/50 hover:text-sky-200 whitespace-nowrap shrink-0"
           >
-            {PROJECT_TEMPLATES.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
+            <FolderKanban className="h-3.5 w-3.5 text-sky-400" />
+            <span>Project</span>
+          </button>
 
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={handleSaveProjectToPc}
-              title="Сохранить проект на ПК (.zxstudio.json)"
-              className="flex items-center gap-1.5 rounded border border-[#232A3B] bg-[#0B0E14] px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-200 whitespace-nowrap shrink-0"
-            >
-              <Download className="h-3.5 w-3.5 text-sky-400" />
-              <span className="hidden xl:inline">Сохранить</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="Открыть проект (.zxstudio.json) или .asm файл с ПК"
-              className="flex items-center gap-1.5 rounded border border-[#232A3B] bg-[#0B0E14] px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-200 whitespace-nowrap shrink-0"
-            >
-              <Upload className="h-3.5 w-3.5 text-slate-400" />
-              <span className="hidden xl:inline">Открыть</span>
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,.zxstudio.json,.asm,.txt"
-              onChange={handleFileSelectedFromPc}
-              className="hidden"
-            />
-          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,.zxstudio.json,.asm,.txt"
+            onChange={handleFileSelectedFromPc}
+            className="hidden"
+          />
         </div>
 
         {/* Zone 2: Debugger Toolbar */}
@@ -1108,31 +1243,44 @@ export default function App() {
           <button
             type="button"
             onClick={handleStepInto}
-            title="Step Into — шаг с заходом в CALL (F11)"
+            title="Step — шаг с заходом в CALL (F11)"
             className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0"
           >
-            <ArrowDownToLine className="h-3.5 w-3.5 text-sky-400" />
+            <ArrowRight className="h-3.5 w-3.5 text-sky-400" />
             <span>Step</span>
           </button>
 
           <button
             type="button"
             onClick={handleStepOver}
-            title="Step Over — шаг с обходом CALL/LDIR (F10)"
+            title="Over — шаг с обходом CALL/LDIR (F10)"
             className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0"
           >
-            <ArrowRightFromLine className="h-3.5 w-3.5 text-sky-400" />
-            <span>Step over</span>
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className="h-3.5 w-3.5 text-sky-400"
+            >
+              <path d="M4.5 13C6.5 7 17.5 7 19.5 13" />
+              <path d="M15.5 12l4 1l1-4" />
+              <circle cx="12" cy="17.5" r="2.25" fill="currentColor" stroke="none" />
+            </svg>
+            <span>Over</span>
           </button>
 
           <button
             type="button"
             onClick={handleStepOut}
-            title="Step Out — выход из текущей подпрограммы (Shift+F11)"
+            title="Out — выход из текущей подпрограммы (Shift+F11)"
             className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0"
           >
             <ArrowUpFromLine className="h-3.5 w-3.5 text-sky-400" />
-            <span>Step out</span>
+            <span>Out</span>
           </button>
 
           <div className="h-4 w-px bg-[#232A3B]" />
@@ -1178,6 +1326,29 @@ export default function App() {
           >
             <StepForward className="h-3.5 w-3.5" />
             <span>Build and Run</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setConverterOpen(true)}
+            aria-label="Конвертер чисел DEC / HEX / BIN"
+            title="Конвертер чисел (DEC / HEX / BIN)"
+            className="flex h-8 items-center gap-1.5 rounded-md border border-[#232A3B] bg-[#0B0E14] px-2.5 text-xs font-medium text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 whitespace-nowrap shrink-0"
+          >
+            <Binary className="h-3.5 w-3.5 text-sky-400" />
+            <span className="hidden xl:inline">DEC/HEX</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            aria-label={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
+            title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-[#232A3B] bg-[#0B0E14] text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 shrink-0"
+          >
+            {theme === 'dark' ? (
+              <Sun className="h-4 w-4 text-amber-400" />
+            ) : (
+              <Moon className="h-4 w-4" />
+            )}
           </button>
           <button
             type="button"
@@ -1356,6 +1527,8 @@ export default function App() {
                 machine.setAudioMuted(next);
               }}
               onKeyInput={(code, pressed) => machine.setKey(code, pressed)}
+              bootMode={bootMode}
+              onChangeBootMode={handleChangeBootMode}
             />
           </div>
 
@@ -1393,7 +1566,58 @@ export default function App() {
         </section>
       </div>
 
+      <ProjectModal
+        isOpen={projectModalOpen}
+        onClose={() => setProjectModalOpen(false)}
+        projectName={projectName}
+        onChangeProjectName={setProjectName}
+        selectedTemplateId={selectedTemplateId}
+        onSelectTemplate={handleTemplateChange}
+        onSaveProject={handleSaveProjectToPc}
+        onOpenProject={() => fileInputRef.current?.click()}
+        resolvedFileName={getProjectFileName(projectName)}
+      />
+      <NumberConverterModal isOpen={converterOpen} onClose={() => setConverterOpen(false)} />
       <HelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
+
+      {isDraggingFile && (
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) {
+              setIsDraggingFile(false);
+            }
+          }}
+          onDrop={async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsDraggingFile(false);
+            const file = e.dataTransfer?.files?.[0];
+            if (file) {
+              await importFileFromPc(file);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0E14]/85 p-6 backdrop-blur-[2px]"
+        >
+          <div className="pointer-events-none flex max-w-md flex-col items-center gap-3 rounded-xl border-2 border-dashed border-sky-400/70 bg-[#121620] px-8 py-7 text-center shadow-2xl">
+            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-sky-500/15 text-sky-400">
+              <Upload className="h-5 w-5" />
+            </div>
+            <p className="text-sm font-semibold text-slate-100">
+              Отпустите файл, чтобы загрузить в ZXstudio
+            </p>
+            <p className="text-xs text-slate-400">
+              Поддерживаются проекты{' '}
+              <span className="font-mono text-slate-200">.zxstudio.json</span> /{' '}
+              <span className="font-mono text-slate-200">.json</span> и файлы{' '}
+              <span className="font-mono text-slate-200">.asm</span>
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -24,6 +24,22 @@
   }
 }
 
+textarea.code-input,
+.code-highlight-layer {
+  font-family: var(--font-mono);
+  font-weight: 400;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  letter-spacing: 0;
+}
+
+textarea.code-input::selection {
+  color: transparent !important;
+  background-color: rgba(56, 189, 248, 0.28);
+}
+
 /* Subtle custom scrollbars for IDE panels */
 ::-webkit-scrollbar {
   width: 8px;
@@ -58,3 +74,304 @@
   );
   background-size: 100% 4px;
 }
+
+/* ============================================================================
+   Light Theme Overrides (toggled via html.light; default remains dark)
+   ============================================================================ */
+
+html.light,
+html.light body,
+html.light #root {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+html.light ::selection {
+  background-color: rgba(2, 132, 199, 0.22);
+  color: #0f172a;
+}
+
+html.light textarea.code-input {
+  caret-color: #0284c7;
+}
+
+html.light textarea.code-input::selection {
+  color: transparent !important;
+  background-color: rgba(2, 132, 199, 0.22);
+}
+
+html.light ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+}
+
+html.light ::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Base Surfaces */
+html.light .bg-\[\#0B0E14\] {
+  background-color: #ffffff;
+}
+
+html.light .bg-\[\#0B0E14\]\/85 {
+  background-color: rgba(241, 245, 249, 0.85);
+}
+
+html.light .bg-\[\#0F131C\] {
+  background-color: #f8fafc;
+}
+
+html.light .bg-\[\#121620\] {
+  background-color: #ffffff;
+}
+
+html.light .bg-\[\#121722\] {
+  background-color: #f1f5f9;
+}
+
+html.light .bg-\[\#141925\] {
+  background-color: #f1f5f9;
+}
+
+html.light .bg-\[\#161B26\] {
+  background-color: #e2e8f0;
+}
+
+html.light .bg-\[\#090C11\] {
+  background-color: #e2e8f0;
+}
+
+html.light .bg-\[\#232A3B\] {
+  background-color: #cbd5e1;
+}
+
+html.light .bg-black\/65 {
+  background-color: rgba(15, 23, 42, 0.45);
+}
+
+html.light .hover\:bg-\[\#1E2534\]:hover {
+  background-color: #cbd5e1;
+}
+
+/* Subtle white overlays -> subtle dark slate overlays */
+html.light .bg-white\/\[0\.025\] {
+  background-color: rgba(15, 23, 42, 0.04);
+}
+
+html.light .bg-white\/\[0\.08\] {
+  background-color: rgba(15, 23, 42, 0.08);
+}
+
+html.light .hover\:bg-white\/\[0\.02\]:hover {
+  background-color: rgba(15, 23, 42, 0.03);
+}
+
+html.light .hover\:bg-white\/\[0\.04\]:hover {
+  background-color: rgba(15, 23, 42, 0.05);
+}
+
+html.light .hover\:bg-white\/\[0\.05\]:hover {
+  background-color: rgba(15, 23, 42, 0.06);
+}
+
+html.light .hover\:bg-white\/\[0\.06\]:hover {
+  background-color: rgba(15, 23, 42, 0.07);
+}
+
+html.light .hover\:bg-white\/\[0\.07\]:hover {
+  background-color: rgba(15, 23, 42, 0.08);
+}
+
+html.light .hover\:bg-white\/\[0\.08\]:hover {
+  background-color: rgba(15, 23, 42, 0.09);
+}
+
+html.light .hover\:bg-white\/10:hover {
+  background-color: rgba(15, 23, 42, 0.1);
+}
+
+/* Borders */
+html.light .border-\[\#232A3B\] {
+  border-color: #cbd5e1;
+}
+
+html.light .border-\[\#2C354A\] {
+  border-color: #cbd5e1;
+}
+
+html.light .border-white\/\[0\.04\] {
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+html.light .border-white\/10 {
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+/* Text Hierarchy (Slate inversion) */
+html.light .text-slate-100 {
+  color: #0f172a;
+}
+
+html.light .text-slate-200 {
+  color: #1e293b;
+}
+
+html.light .text-slate-300 {
+  color: #334155;
+}
+
+html.light .text-slate-400 {
+  color: #475569;
+}
+
+html.light .text-slate-500 {
+  color: #64748b;
+}
+
+html.light .text-slate-600 {
+  color: #94a3b8;
+}
+
+html.light .hover\:text-slate-100:hover {
+  color: #0f172a;
+}
+
+html.light .hover\:text-slate-200:hover {
+  color: #1e293b;
+}
+
+html.light .hover\:text-slate-300:hover {
+  color: #334155;
+}
+
+/* Primary Solid CTA Buttons (keep high-contrast white text) */
+html.light .bg-sky-500.text-slate-950 {
+  background-color: #0284c7;
+  color: #ffffff;
+}
+
+html.light .bg-sky-500.text-slate-950:hover {
+  background-color: #0369a1;
+}
+
+/* Accents & Syntax Highlighting tuned for light background contrast */
+html.light .text-sky-200 {
+  color: #0369a1;
+}
+
+html.light .text-sky-300 {
+  color: #0284c7;
+}
+
+html.light .text-sky-400 {
+  color: #0284c7;
+}
+
+html.light .text-sky-400\/80 {
+  color: rgba(2, 132, 199, 0.85);
+}
+
+html.light .hover\:text-sky-200:hover,
+html.light .hover\:text-sky-300:hover {
+  color: #0369a1;
+}
+
+html.light .text-emerald-200 {
+  color: #047857;
+}
+
+html.light .text-emerald-300 {
+  color: #059669;
+}
+
+html.light .text-emerald-400 {
+  color: #059669;
+}
+
+html.light .text-emerald-400\/90 {
+  color: rgba(5, 150, 105, 0.92);
+}
+
+html.light .text-amber-200 {
+  color: #92400e;
+}
+
+html.light .text-amber-300 {
+  color: #b45309;
+}
+
+html.light .text-amber-400,
+html.light .text-amber-400\/80,
+html.light .text-amber-400\/90 {
+  color: #b45309;
+}
+
+html.light .text-rose-200 {
+  color: #9f1239;
+}
+
+html.light .text-rose-300 {
+  color: #be123c;
+}
+
+html.light .text-rose-400 {
+  color: #be123c;
+}
+
+html.light .hover\:text-rose-300:hover {
+  color: #9f1239;
+}
+
+html.light .text-violet-200 {
+  color: #5b21b6;
+}
+
+html.light .text-violet-300 {
+  color: #6d28d9;
+}
+
+html.light .text-cyan-300 {
+  color: #0e7490;
+}
+
+/* Soft tinted badges & active row highlights in light mode */
+html.light .bg-sky-500\/15 {
+  background-color: rgba(2, 132, 199, 0.12);
+}
+
+html.light .bg-sky-500\/20 {
+  background-color: rgba(2, 132, 199, 0.16);
+}
+
+html.light .bg-sky-500\/30 {
+  background-color: rgba(2, 132, 199, 0.22);
+}
+
+html.light .bg-emerald-500\/15 {
+  background-color: rgba(5, 150, 105, 0.13);
+}
+
+html.light .bg-emerald-500\/25 {
+  background-color: rgba(5, 150, 105, 0.18);
+}
+
+html.light .bg-amber-500\/10 {
+  background-color: rgba(217, 119, 6, 0.1);
+}
+
+html.light .bg-amber-500\/15 {
+  background-color: rgba(217, 119, 6, 0.14);
+}
+
+html.light .bg-amber-500\/30 {
+  background-color: rgba(217, 119, 6, 0.22);
+}
+
+html.light .bg-violet-500\/25 {
+  background-color: rgba(109, 40, 217, 0.15);
+}
+
+html.light .bg-rose-500\/15 {
+  background-color: rgba(225, 29, 72, 0.12);
+}
+

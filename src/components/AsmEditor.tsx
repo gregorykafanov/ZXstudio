@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Minus, Plus } from 'lucide-react';
 import { Breakpoint, CompileDiagnostic } from '../types/ide';
 import {
   AutocompleteItem,
@@ -38,9 +39,10 @@ interface AsmEditorProps {
   onJumpToSource?: (filePath: string, line: number) => void;
 }
 
-const LINE_HEIGHT = 21;
-const FONT_SIZE = 13;
-const CHAR_WIDTH = 7.8; // fallback JetBrains Mono 13px ~7.8px
+const STORAGE_KEY_FONT_SIZE = 'zxstudio_editor_font_size_v1';
+const DEFAULT_FONT_SIZE = 14;
+const MIN_FONT_SIZE = 11;
+const MAX_FONT_SIZE = 28;
 
 const MNEMONIC_SET = new Set(Z80_INSTRUCTIONS.map((i) => i.label));
 const DIRECTIVE_SET = new Set([
@@ -65,7 +67,7 @@ function renderHighlightedLine(line: string): React.ReactNode[] {
     // Comment
     if (ch === ';') {
       nodes.push(
-        <span key={key++} className="text-slate-500 italic">
+        <span key={key++} className="text-slate-500">
           {line.slice(i)}
         </span>
       );
@@ -115,19 +117,19 @@ function renderHighlightedLine(line: string): React.ReactNode[] {
 
         if (nextChar === ':' || word.startsWith('.')) {
           nodes.push(
-            <span key={key++} className="text-violet-300 font-medium">
+            <span key={key++} className="text-violet-300">
               {word}
             </span>
           );
         } else if (MNEMONIC_SET.has(up)) {
           nodes.push(
-            <span key={key++} className="text-sky-400 font-semibold">
+            <span key={key++} className="text-sky-400">
               {word}
             </span>
           );
         } else if (DIRECTIVE_SET.has(up)) {
           nodes.push(
-            <span key={key++} className="text-rose-400 font-semibold">
+            <span key={key++} className="text-rose-400">
               {word}
             </span>
           );
@@ -188,7 +190,59 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
+  const editorSurfaceRef = useRef<HTMLDivElement>(null);
   const charMeasureRef = useRef<HTMLSpanElement>(null);
+
+  const [fontSize, setFontSize] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(STORAGE_KEY_FONT_SIZE));
+      if (!Number.isNaN(saved) && saved >= MIN_FONT_SIZE && saved <= MAX_FONT_SIZE) {
+        return Math.round(saved);
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_FONT_SIZE;
+  });
+
+  const lineHeight = Math.round(fontSize * 1.6);
+  const fallbackCharWidth = fontSize * 0.6;
+  const gutterWidth = Math.max(56, Math.round(fontSize * 3.9));
+  const gutterFontSize = Math.max(10, Math.min(15, Math.round(fontSize * 0.8)));
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_FONT_SIZE, String(fontSize));
+    } catch {
+      // ignore
+    }
+  }, [fontSize]);
+
+  const zoomIn = useCallback(() => {
+    setFontSize((s) => Math.min(MAX_FONT_SIZE, s + 1));
+  }, []);
+
+  const zoomOut = useCallback(() => {
+    setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1));
+  }, []);
+
+  const zoomReset = useCallback(() => {
+    setFontSize(DEFAULT_FONT_SIZE);
+  }, []);
+
+  useEffect(() => {
+    const el = editorSurfaceRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        if (e.deltaY < 0) zoomIn();
+        else if (e.deltaY > 0) zoomOut();
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [zoomIn, zoomOut]);
 
   const [cursorLine, setCursorLine] = useState(1);
   const [cursorCol, setCursorCol] = useState(1);
@@ -224,20 +278,17 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     return map;
   }, [diagnostics, filePath]);
 
-  // Sync scroll across gutter, highlight layer, and textarea
-  const handleScroll = () => {
+  // Sync scroll across gutter, highlight layer, and textarea via exact transform offsets
+  const handleScroll = useCallback(() => {
     const ta = textareaRef.current;
     if (!ta) return;
     setScrollTop(ta.scrollTop);
     setScrollLeft(ta.scrollLeft);
-    if (highlightRef.current) {
-      highlightRef.current.scrollTop = ta.scrollTop;
-      highlightRef.current.scrollLeft = ta.scrollLeft;
-    }
-    if (gutterRef.current) {
-      gutterRef.current.scrollTop = ta.scrollTop;
-    }
-  };
+  }, []);
+
+  useEffect(() => {
+    handleScroll();
+  }, [filePath, fontSize, content, handleScroll]);
 
   // Scroll active debug line or jump request into view
   useEffect(() => {
@@ -247,14 +298,14 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
         : activeDebugLine;
     if (!targetLine || !textareaRef.current) return;
     const ta = textareaRef.current;
-    const targetY = (targetLine - 1) * LINE_HEIGHT;
+    const targetY = (targetLine - 1) * lineHeight;
     const viewTop = ta.scrollTop;
     const viewBottom = viewTop + ta.clientHeight;
     if (targetY < viewTop + 40 || targetY > viewBottom - 60) {
       ta.scrollTop = Math.max(0, targetY - ta.clientHeight / 3);
       handleScroll();
     }
-  }, [activeDebugLine, jumpRequest, filePath]);
+  }, [activeDebugLine, jumpRequest, filePath, lineHeight, handleScroll]);
 
   // Track Command (Mac) / Ctrl (Win/Linux) key state for go-to-definition cursor & underline
   useEffect(() => {
@@ -286,7 +337,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
       const w = charMeasureRef.current.getBoundingClientRect().width;
       if (w > 0) return w / 10;
     }
-    return CHAR_WIDTH;
+    return fallbackCharWidth;
   };
 
   const resolveLinkAtPoint = (clientX: number, clientY: number): LinkTarget | null => {
@@ -297,7 +348,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     const relY = clientY - rect.top - 12 + ta.scrollTop;
     if (relX < 0 || relY < 0) return null;
 
-    const lineIdx = Math.floor(relY / LINE_HEIGHT);
+    const lineIdx = Math.floor(relY / lineHeight);
     if (lineIdx < 0 || lineIdx >= lines.length) return null;
 
     const line = lines[lineIdx];
@@ -502,11 +553,11 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     const lineIdx = split.length - 1;
     const colIdx = split[split.length - 1].length;
     const top = Math.min(
-      Math.max(24, (lineIdx + 1) * LINE_HEIGHT + 12 - ta.scrollTop),
+      Math.max(24, (lineIdx + 1) * lineHeight + 12 - ta.scrollTop),
       Math.max(24, ta.clientHeight - 190)
     );
     const left = Math.min(
-      Math.max(12, colIdx * CHAR_WIDTH + 14 - ta.scrollLeft),
+      Math.max(12, colIdx * getCharWidth() + 14 - ta.scrollLeft),
       Math.max(12, ta.clientWidth - 310)
     );
     setAcPos({ top, left });
@@ -529,8 +580,115 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     });
   };
 
+  const toggleLineComments = (ta: HTMLTextAreaElement) => {
+    const value = ta.value;
+    const selStart = ta.selectionStart;
+    const selEnd = ta.selectionEnd;
+
+    const allLines = value.split('\n');
+    const lineStarts: number[] = [];
+    let offset = 0;
+    for (const ln of allLines) {
+      lineStarts.push(offset);
+      offset += ln.length + 1;
+    }
+
+    const findLineIdx = (pos: number) => {
+      for (let i = lineStarts.length - 1; i >= 0; i--) {
+        if (pos >= lineStarts[i]) return i;
+      }
+      return 0;
+    };
+
+    const startLineIdx = findLineIdx(selStart);
+    let endLineIdx = findLineIdx(selEnd);
+    if (selEnd > selStart && value[selEnd - 1] === '\n' && endLineIdx > startLineIdx) {
+      endLineIdx -= 1;
+    }
+
+    const slice = allLines.slice(startLineIdx, endLineIdx + 1);
+    const nonEmpty = slice.filter((l) => l.trim().length > 0);
+    const shouldUncomment =
+      nonEmpty.length > 0 && nonEmpty.every((l) => /^\s*;/.test(l));
+
+    const deltas = new Map<number, number>();
+
+    if (shouldUncomment) {
+      for (let i = startLineIdx; i <= endLineIdx; i++) {
+        const orig = allLines[i];
+        const next = orig.replace(/^(\s*); ?/, '$1');
+        allLines[i] = next;
+        deltas.set(i, next.length - orig.length);
+      }
+    } else {
+      const minIndent =
+        nonEmpty.length > 0
+          ? Math.min(...nonEmpty.map((l) => (/^\s*/.exec(l)?.[0].length ?? 0)))
+          : 0;
+
+      for (let i = startLineIdx; i <= endLineIdx; i++) {
+        const orig = allLines[i];
+        if (orig.trim().length === 0 && startLineIdx !== endLineIdx) {
+          deltas.set(i, 0);
+          continue;
+        }
+        const pad = Math.min(minIndent, orig.length);
+        const next = orig.slice(0, pad) + '; ' + orig.slice(pad);
+        allLines[i] = next;
+        deltas.set(i, 2);
+      }
+    }
+
+    let totalDeltaBeforeEnd = 0;
+    for (let i = startLineIdx; i <= endLineIdx; i++) {
+      totalDeltaBeforeEnd += deltas.get(i) ?? 0;
+    }
+    const firstDelta = deltas.get(startLineIdx) ?? 0;
+    const newStart = Math.max(lineStarts[startLineIdx], selStart + firstDelta);
+    const newEnd =
+      selStart === selEnd
+        ? newStart
+        : Math.max(newStart, selEnd + totalDeltaBeforeEnd);
+
+    const nextContent = allLines.join('\n');
+    onChange(nextContent);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(newStart, newEnd);
+        updateCursorMeta(textareaRef.current);
+      }
+    });
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const ta = e.currentTarget;
+
+    // Command+/ (Mac) or Ctrl+/ (Win/Linux) toggles ; comments
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.code === 'Slash' || e.key === '/')) {
+      e.preventDefault();
+      toggleLineComments(ta);
+      return;
+    }
+
+    // Command/Ctrl + (+ / - / 0) for code zoom
+    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        zoomIn();
+        return;
+      }
+      if (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        zoomOut();
+        return;
+      }
+      if (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        zoomReset();
+        return;
+      }
+    }
 
     // Ctrl+Space opens autocomplete manually
     if ((e.ctrlKey || e.metaKey) && e.code === 'Space') {
@@ -589,90 +747,104 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
 
   return (
     <div className="relative flex h-full flex-col bg-[#0B0E14]">
-      <div className="relative flex flex-1 overflow-hidden">
+      <div ref={editorSurfaceRef} className="relative flex flex-1 overflow-hidden">
         {/* Line number & breakpoint gutter */}
         <div
           ref={gutterRef}
-          className="w-14 shrink-0 overflow-hidden border-r border-[#232A3B] bg-[#0F131C] py-3 select-none"
+          style={{ width: `${gutterWidth}px` }}
+          className="relative shrink-0 overflow-hidden border-r border-[#232A3B] bg-[#0F131C] select-none"
         >
-          {lines.map((_, idx) => {
-            const lineNum = idx + 1;
-            const hasBp = bpLines.has(lineNum);
-            const isExec = activeDebugLine === lineNum;
-            const diag = diagByLine.get(lineNum);
+          <div
+            className="py-3"
+            style={{ transform: `translate3d(0, ${-scrollTop}px, 0)` }}
+          >
+            {lines.map((_, idx) => {
+              const lineNum = idx + 1;
+              const hasBp = bpLines.has(lineNum);
+              const isExec = activeDebugLine === lineNum;
+              const diag = diagByLine.get(lineNum);
 
-            return (
-              <div
-                key={lineNum}
-                onClick={() => onToggleBreakpoint(filePath, lineNum)}
-                title={
-                  diag
-                    ? `Ошибка: ${diag.message}`
-                    : hasBp
-                      ? `Убрать точку останова (строка ${lineNum})`
-                      : `Поставить точку останова (строка ${lineNum})`
-                }
-                className={`group flex cursor-pointer items-center justify-between px-2 font-mono text-[11px] tabular-nums transition-colors ${
-                  isExec
-                    ? 'bg-sky-500/20 text-sky-200'
-                    : diag
-                      ? 'bg-rose-500/15 text-rose-300'
-                      : 'text-slate-500 hover:bg-white/[0.04] hover:text-slate-300'
-                }`}
-                style={{ height: `${LINE_HEIGHT}px`, lineHeight: `${LINE_HEIGHT}px` }}
-              >
-                <span className="flex w-3.5 items-center justify-center">
-                  {hasBp ? (
-                    <span className="h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-rose-500/30" />
-                  ) : isExec ? (
-                    <span className="text-[11px] font-bold text-sky-400">▶</span>
-                  ) : (
-                    <span className="h-2 w-2 rounded-full bg-rose-500/0 transition-colors group-hover:bg-rose-500/40" />
-                  )}
-                </span>
-                <span>{lineNum}</span>
-              </div>
-            );
-          })}
+              return (
+                <div
+                  key={lineNum}
+                  onClick={() => onToggleBreakpoint(filePath, lineNum)}
+                  title={
+                    diag
+                      ? `Ошибка: ${diag.message}`
+                      : hasBp
+                        ? `Убрать точку останова (строка ${lineNum})`
+                        : `Поставить точку останова (строка ${lineNum})`
+                  }
+                  className={`group flex cursor-pointer items-center justify-between px-2 font-mono tabular-nums transition-colors ${
+                    isExec
+                      ? 'bg-sky-500/20 text-sky-200'
+                      : diag
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : 'text-slate-500 hover:bg-white/[0.04] hover:text-slate-300'
+                  }`}
+                  style={{
+                    height: `${lineHeight}px`,
+                    lineHeight: `${lineHeight}px`,
+                    fontSize: `${gutterFontSize}px`,
+                  }}
+                >
+                  <span className="flex w-3.5 items-center justify-center">
+                    {hasBp ? (
+                      <span className="h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-rose-500/30" />
+                    ) : isExec ? (
+                      <span className="font-bold text-sky-400">▶</span>
+                    ) : (
+                      <span className="h-2 w-2 rounded-full bg-rose-500/0 transition-colors group-hover:bg-rose-500/40" />
+                    )}
+                  </span>
+                  <span>{lineNum}</span>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* Code surface: synchronized highlight layer + editable textarea */}
         <div className="relative flex-1 overflow-hidden">
           {/* Active line & error row background */}
           <div
-            className="pointer-events-none absolute inset-0 overflow-hidden py-3"
-            style={{ transform: `translateY(${-scrollTop}px)` }}
+            className="pointer-events-none absolute inset-0 overflow-hidden"
           >
-            {lines.map((_, idx) => {
-              const lineNum = idx + 1;
-              const isExec = activeDebugLine === lineNum;
-              const diag = diagByLine.get(lineNum);
-              const isCur = cursorLine === lineNum;
-              if (!isExec && !diag && !isCur) {
-                return <div key={lineNum} style={{ height: `${LINE_HEIGHT}px` }} />;
-              }
-              return (
-                <div
-                  key={lineNum}
-                  className={
-                    isExec
-                      ? 'bg-sky-500/15 border-y border-sky-400/25'
-                      : diag
-                        ? 'bg-rose-500/10'
-                        : 'bg-white/[0.025]'
-                  }
-                  style={{ height: `${LINE_HEIGHT}px` }}
-                />
-              );
-            })}
+            <div
+              className="py-3"
+              style={{ transform: `translate3d(0, ${-scrollTop}px, 0)` }}
+            >
+              {lines.map((_, idx) => {
+                const lineNum = idx + 1;
+                const isExec = activeDebugLine === lineNum;
+                const diag = diagByLine.get(lineNum);
+                const isCur = cursorLine === lineNum;
+                if (!isExec && !diag && !isCur) {
+                  return <div key={lineNum} style={{ height: `${lineHeight}px` }} />;
+                }
+                return (
+                  <div
+                    key={lineNum}
+                    className={
+                      isExec
+                        ? 'bg-sky-500/15 border-y border-sky-400/25'
+                        : diag
+                          ? 'bg-rose-500/10'
+                          : 'bg-white/[0.025]'
+                    }
+                    style={{ height: `${lineHeight}px` }}
+                  />
+                );
+              })}
+            </div>
           </div>
 
           {/* Hidden monospace character width probe */}
           <span
             ref={charMeasureRef}
             aria-hidden="true"
-            className="pointer-events-none invisible absolute font-mono"
-            style={{ fontSize: `${FONT_SIZE}px` }}
+            className="code-highlight-layer pointer-events-none invisible absolute"
+            style={{ fontSize: `${fontSize}px` }}
           >
             0000000000
           </span>
@@ -681,34 +853,46 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
           <div
             ref={highlightRef}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 overflow-hidden px-3 py-3 font-mono whitespace-pre"
-            style={{
-              fontSize: `${FONT_SIZE}px`,
-              lineHeight: `${LINE_HEIGHT}px`,
-              tabSize: 8,
-            }}
+            className="pointer-events-none absolute inset-0 overflow-hidden"
           >
-            {lines.map((line, idx) => {
-              if (hoverLink && hoverLink.lineIdx === idx) {
-                const before = line.slice(0, hoverLink.startCol);
-                const mid = line.slice(hoverLink.startCol, hoverLink.endCol);
-                const after = line.slice(hoverLink.endCol);
+            <div
+              className="code-highlight-layer whitespace-pre"
+              style={{
+                padding: '12px',
+                fontSize: `${fontSize}px`,
+                lineHeight: `${lineHeight}px`,
+                tabSize: 8,
+                transform: `translate3d(${-scrollLeft}px, ${-scrollTop}px, 0)`,
+              }}
+            >
+              {lines.map((line, idx) => {
+                if (hoverLink && hoverLink.lineIdx === idx) {
+                  const before = line.slice(0, hoverLink.startCol);
+                  const mid = line.slice(hoverLink.startCol, hoverLink.endCol);
+                  const after = line.slice(hoverLink.endCol);
+                  return (
+                    <div
+                      key={idx}
+                      style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
+                    >
+                      {before && renderHighlightedLine(before)}
+                      <span className="underline decoration-sky-400 decoration-2 underline-offset-2 text-sky-300">
+                        {mid}
+                      </span>
+                      {after && renderHighlightedLine(after)}
+                    </div>
+                  );
+                }
                 return (
-                  <div key={idx} style={{ height: `${LINE_HEIGHT}px` }}>
-                    {before && renderHighlightedLine(before)}
-                    <span className="underline decoration-sky-400 decoration-2 underline-offset-2 text-sky-300">
-                      {mid}
-                    </span>
-                    {after && renderHighlightedLine(after)}
+                  <div
+                    key={idx}
+                    style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
+                  >
+                    {renderHighlightedLine(line)}
                   </div>
                 );
-              }
-              return (
-                <div key={idx} style={{ height: `${LINE_HEIGHT}px` }}>
-                  {renderHighlightedLine(line)}
-                </div>
-              );
-            })}
+              })}
+            </div>
           </div>
 
           {/* Editable transparent <textarea> */}
@@ -719,6 +903,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
               onChange(e.target.value);
               updateCursorMeta(e.target);
               triggerAutocomplete(e.target, false);
+              handleScroll();
             }}
             onMouseMove={(e) => {
               if (e.metaKey || e.ctrlKey) {
@@ -742,10 +927,12 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
             }}
             onClick={(e) => {
               updateCursorMeta(e.currentTarget);
+              handleScroll();
               setAcOpen(false);
             }}
             onKeyUp={(e) => {
               updateCursorMeta(e.currentTarget);
+              handleScroll();
             }}
             onKeyDown={handleKeyDown}
             onScroll={handleScroll}
@@ -758,12 +945,13 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
             autoComplete="off"
             autoCorrect="off"
             wrap="off"
-            className={`code-input relative z-10 h-full w-full resize-none overflow-auto bg-transparent px-3 py-3 font-mono text-transparent caret-sky-400 outline-none whitespace-pre ${
+            className={`code-input relative z-10 m-0 box-border h-full w-full resize-none overflow-auto border-0 bg-transparent text-transparent caret-sky-400 outline-none whitespace-pre ${
               modKeyHeld && hoverLink ? 'cursor-pointer' : ''
             }`}
             style={{
-              fontSize: `${FONT_SIZE}px`,
-              lineHeight: `${LINE_HEIGHT}px`,
+              padding: '12px',
+              fontSize: `${fontSize}px`,
+              lineHeight: `${lineHeight}px`,
               tabSize: 8,
             }}
           />
@@ -811,19 +999,51 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
         </div>
       </div>
 
-      {/* Clean subtle editor status bar (real cursor/diagnostics only) */}
-      <div className="flex items-center justify-between border-t border-[#232A3B] bg-[#0F131C] px-3 py-1 text-[11px] text-slate-400 font-mono tabular-nums">
-        <div className="flex items-center gap-3">
-          <span>{filePath}</span>
-          <span>
+      {/* Clean subtle editor status bar (cursor + code zoom controls) */}
+      <div className="flex items-center justify-between gap-2 border-t border-[#232A3B] bg-[#0F131C] px-3 py-1 text-[11px] text-slate-400 font-mono tabular-nums">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="truncate">{filePath}</span>
+          <span className="shrink-0">
             Стр {cursorLine}, Стл {cursorCol}
           </span>
           {activeDebugLine !== null && (
-            <span className="text-sky-400">Пауза на стр. {activeDebugLine}</span>
+            <span className="shrink-0 text-sky-400">Пауза на стр. {activeDebugLine}</span>
           )}
           {hoverLink && (
-            <span className="text-sky-300">→ {hoverLink.label}</span>
+            <span className="truncate text-sky-300">→ {hoverLink.label}</span>
           )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={zoomOut}
+            disabled={fontSize <= MIN_FONT_SIZE}
+            title="Уменьшить шрифт (⌘ / Ctrl + -)"
+            aria-label="Уменьшить масштаб кода"
+            className="flex h-5 w-5 items-center justify-center rounded text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-slate-100 disabled:pointer-events-none disabled:opacity-35"
+          >
+            <Minus className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onClick={zoomReset}
+            title={`Сбросить размер шрифта (${DEFAULT_FONT_SIZE}px, ⌘ / Ctrl + 0)`}
+            aria-label="Сбросить масштаб кода"
+            className="rounded px-1.5 py-0.5 text-[11px] text-slate-300 transition-colors hover:bg-white/[0.08] hover:text-sky-300 whitespace-nowrap"
+          >
+            {fontSize}px
+          </button>
+          <button
+            type="button"
+            onClick={zoomIn}
+            disabled={fontSize >= MAX_FONT_SIZE}
+            title="Увеличить шрифт (⌘ / Ctrl + +)"
+            aria-label="Увеличить масштаб кода"
+            className="flex h-5 w-5 items-center justify-center rounded text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-slate-100 disabled:pointer-events-none disabled:opacity-35"
+          >
+            <Plus className="h-3 w-3" />
+          </button>
         </div>
       </div>
     </div>

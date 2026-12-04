@@ -18,26 +18,26 @@ export const DEMO_PROJECT_NODES: ProjectNode[] = [
 ; Поставьте точку останова кликом слева от номера строки!
 ; ============================================
 
-        ORG $8000               ; Точка входа программы в RAM
+        ORG #8000               ; Точка входа программы в RAM
 
 start:
         DI                      ; Отключаем прерывания на время инициализации
-        LD SP, $FF40            ; Устанавливаем вершину стека
+        LD SP, #FF40            ; Устанавливаем вершину стека
 
         LD A, BORDER_BLACK
-        CALL set_border         ; Задаём чёрный бордюр (порт $FE)
-        CALL cls_screen         ; Очищаем экран (VRAM $4000..$5AFF)
+        CALL set_border         ; Задаём чёрный бордюр (порт #FE)
+        CALL cls_screen         ; Очищаем экран (VRAM #4000..#5AFF)
 
         ; Выводим заголовок цветом Cyan + Bright
         LD HL, msg_title
-        LD DE, $4000 + 2        ; Первая строка экрана, колонка 2
-        LD B, $45               ; Атрибут: Bright(64) + Cyan Ink(5) + Black Paper(0)
+        LD DE, #4000 + 2        ; Первая строка экрана, колонка 2
+        LD B, #45               ; Атрибут: Bright(64) + Cyan Ink(5) + Black Paper(0)
         CALL print_string
 
         ; Выводим подсказку ниже
         LD HL, msg_hint
-        LD DE, $4040 + 2        ; 3-я знакострока экрана
-        LD B, $47               ; Bright + White Ink
+        LD DE, #4040 + 2        ; 3-я знакострока экрана
+        LD B, #47               ; Bright + White Ink
         CALL print_string
 
         ; Рисуем цветную декоративную полосу атрибутов
@@ -103,10 +103,10 @@ msg_hint:
     parentId: 'folder-lib',
     content: `; Константы архитектуры ZX Spectrum 48K
 
-VRAM_BITMAP     EQU $4000       ; Начало пиксельной области (6144 байт)
-VRAM_ATTR       EQU $5800       ; Начало области атрибутов цвета (768 байт)
-ROM_FONT        EQU $3D00       ; Шрифт 8x8 в ПЗУ Spectrum
-ULA_PORT        EQU $FE         ; Порт бордюра, клавиатуры и бипера
+VRAM_BITMAP     EQU #4000       ; Начало пиксельной области (6144 байт)
+VRAM_ATTR       EQU #5800       ; Начало области атрибутов цвета (768 байт)
+ROM_FONT        EQU #3D00       ; Шрифт 8x8 в ПЗУ Spectrum
+ULA_PORT        EQU #FE         ; Порт бордюра, клавиатуры и бипера
 
 ; Цвета бордюра (0..7)
 BORDER_BLACK    EQU 0
@@ -140,11 +140,11 @@ delay_frames:
 ; в адрес пикселей HL в формате ZX Spectrum VRAM
 calc_vram_addr:
         LD A, C
-        AND $18                 ; Треть экрана (Y4, Y3)
-        OR $40                  ; База $4000
+        AND #18                 ; Треть экрана (Y4, Y3)
+        OR #40                  ; База #4000
         LD H, A
         LD A, C
-        AND $07                 ; Строка внутри трети (Y2..Y0)
+        AND #07                 ; Строка внутри трети (Y2..Y0)
         RRCA
         RRCA
         RRCA                    ; Сдвиг в биты 7..5
@@ -152,7 +152,7 @@ calc_vram_addr:
         LD L, A
         RET
 
-; calc_attr_addr: переводит (B = X, C = Y) -> HL (адрес атрибута $5800..)
+; calc_attr_addr: переводит (B = X, C = Y) -> HL (адрес атрибута #5800..)
 calc_attr_addr:
         LD L, C
         LD H, 0
@@ -165,7 +165,7 @@ calc_attr_addr:
         OR B                    ; + X
         LD L, A
         LD A, H
-        ADD A, $58              ; + $5800
+        ADD A, #58              ; + #5800
         LD H, A
         RET
 `,
@@ -186,7 +186,7 @@ calc_attr_addr:
 
 ; set_border: A = цвет бордюра (0..7)
 set_border:
-        AND $07
+        AND #07
         OUT (ULA_PORT), A
         RET
 
@@ -194,14 +194,14 @@ set_border:
 cls_screen:
         LD HL, VRAM_BITMAP
         LD DE, VRAM_BITMAP + 1
-        LD BC, $17FF
+        LD BC, #17FF
         LD (HL), 0
         LDIR
 
         LD HL, VRAM_ATTR
         LD DE, VRAM_ATTR + 1
-        LD BC, $02FF
-        LD (HL), $07            ; Белые чернила на чёрном фоне
+        LD BC, #02FF
+        LD (HL), #07            ; Белые чернила на чёрном фоне
         LDIR
         RET
 
@@ -209,13 +209,13 @@ cls_screen:
 draw_color_bar:
         LD HL, VRAM_ATTR + (5 * 32) + 2
         LD B, 28
-        LD A, $41               ; Начинаем с Bright Blue
+        LD A, #41               ; Начинаем с Bright Blue
 .bar_loop:
         LD (HL), A
         INC HL
         INC A
-        AND $47                 ; Цикл по цветам 1..7 с флагом Bright
-        OR $40
+        AND #47                 ; Цикл по цветам 1..7 с флагом Bright
+        OR #40
         DJNZ .bar_loop
         RET
 
@@ -239,7 +239,7 @@ print_string:
 ; print_char: A = ASCII код, DE = адрес в VRAM, B = атрибут
 print_char:
         PUSH DE
-        SUB 32                  ; Смещение от пробела в шрифте $3D00
+        SUB 32                  ; Смещение от пробела в шрифте #3D00
         LD L, A
         LD H, 0
         ADD HL, HL              ; * 2
@@ -260,11 +260,11 @@ print_char:
 
         ; Вычисляем адрес атрибута для DE
         LD A, D
-        AND $18
+        AND #18
         RRCA
         RRCA
         RRCA
-        OR $58
+        OR #58
         LD D, A
         LD A, B
         LD (DE), A
@@ -332,7 +332,7 @@ draw_sprite:
 
         POP BC
         CALL calc_attr_addr
-        LD (HL), $46            ; Ярко-жёлтый спрайт
+        LD (HL), #46            ; Ярко-жёлтый спрайт
         RET
 
 sprite_ship:
@@ -354,21 +354,21 @@ export const RAINBOW_PROJECT_NODES: ProjectNode[] = [
     name: 'main.asm',
     type: 'file',
     parentId: null,
-    content: `; Эффект бегущей радуги в области атрибутов ($5800)
+    content: `; Эффект бегущей радуги в области атрибутов (#5800)
 ; Отлично видно изменения памяти в реальном времени в дампе!
 
-        ORG $8000
+        ORG #8000
 
 start:
         DI
-        LD SP, $FF40
+        LD SP, #FF40
         XOR A
-        OUT ($FE), A            ; Чёрный бордюр
+        OUT (#FE), A            ; Чёрный бордюр
 
         LD C, 0                 ; Начальный сдвиг цвета
 
 frame_loop:
-        LD HL, $5800            ; Начало памяти атрибутов (32x24)
+        LD HL, #5800            ; Начало памяти атрибутов (32x24)
         LD D, 24                ; 24 строки
         LD A, C
 
@@ -377,11 +377,11 @@ row_loop:
         LD E, A
 col_loop:
         LD A, E
-        AND $07                 ; Цвет бумаги 0..7
+        AND #07                 ; Цвет бумаги 0..7
         RLCA
         RLCA
         RLCA
-        OR $40                  ; BRIGHT = 1
+        OR #40                  ; BRIGHT = 1
         LD (HL), A
         INC HL
         INC E
@@ -396,7 +396,7 @@ col_loop:
         JR frame_loop
 
 wait_delay:
-        LD BC, $0600
+        LD BC, #0600
 .d_loop:
         DEC BC
         LD A, B
@@ -417,14 +417,14 @@ export const EMPTY_PROJECT_NODES: ProjectNode[] = [
     parentId: null,
     content: `; Минимальный шаблон ZX Spectrum 48K
 
-        ORG $8000
+        ORG #8000
 
 start:
         LD A, 2                 ; Красный бордюр
-        OUT ($FE), A
+        OUT (#FE), A
 
-        LD HL, $5800            ; Первая ячейка атрибутов
-        LD (HL), $46            ; Ярко-жёлтый цвет
+        LD HL, #5800            ; Первая ячейка атрибутов
+        LD (HL), #46            ; Ярко-жёлтый цвет
 
         HALT                    ; Остановка процессора
 `,
@@ -433,6 +433,6 @@ start:
 
 export const PROJECT_TEMPLATES: ProjectTemplate[] = [
   { id: 'demo-multi', name: 'Спрайт и модули (Многофайловый)', nodes: DEMO_PROJECT_NODES },
-  { id: 'rainbow', name: 'Радуга атрибутов ($5800)', nodes: RAINBOW_PROJECT_NODES },
+  { id: 'rainbow', name: 'Радуга атрибутов (#5800)', nodes: RAINBOW_PROJECT_NODES },
   { id: 'empty', name: 'Пустой шаблон', nodes: EMPTY_PROJECT_NODES },
 ];

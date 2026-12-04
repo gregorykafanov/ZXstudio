@@ -1,0 +1,138 @@
+import React, { useEffect } from 'react';
+import { Download, FolderKanban, Upload, X } from 'lucide-react';
+import { PROJECT_TEMPLATES } from '../fs/defaultProject';
+
+interface ProjectModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  projectName: string;
+  onChangeProjectName: (name: string) => void;
+  selectedTemplateId: string;
+  onSelectTemplate: (templateId: string) => void;
+  onSaveProject: () => void;
+  onOpenProject: () => void;
+  resolvedFileName: string;
+}
+
+export const ProjectModal: React.FC<ProjectModalProps> = ({
+  isOpen,
+  onClose,
+  projectName,
+  onChangeProjectName,
+  selectedTemplateId,
+  onSelectTemplate,
+  onSaveProject,
+  onOpenProject,
+  resolvedFileName,
+}) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="zxstudio-project-title"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-[2px]"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md overflow-hidden rounded-lg border border-[#2C354A] bg-[#121620] shadow-2xl"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[#232A3B] px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <FolderKanban className="h-4 w-4 text-sky-400" />
+            <h2 id="zxstudio-project-title" className="text-sm font-semibold text-slate-100">
+              Проект
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрыть окно проекта"
+            className="rounded p-1 text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="space-y-4 p-5">
+          {/* Project Name */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="zxstudio-project-name" className="text-xs font-medium text-slate-300">
+                Название проекта
+              </label>
+              <span className="truncate font-mono text-[11px] text-slate-500">
+                {resolvedFileName}
+              </span>
+            </div>
+            <input
+              id="zxstudio-project-name"
+              type="text"
+              value={projectName}
+              onChange={(e) => onChangeProjectName(e.target.value)}
+              placeholder="zxstudio-project"
+              spellCheck={false}
+              autoComplete="off"
+              className="w-full rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2 text-xs text-slate-100 outline-none transition-colors focus:border-sky-500"
+            />
+          </div>
+
+          {/* Template Selector */}
+          <div className="space-y-1.5">
+            <label htmlFor="zxstudio-project-template" className="block text-xs font-medium text-slate-300">
+              Шаблон проекта
+            </label>
+            <select
+              id="zxstudio-project-template"
+              value={selectedTemplateId}
+              onChange={(e) => onSelectTemplate(e.target.value)}
+              className="w-full rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2 text-xs text-slate-200 outline-none transition-colors focus:border-sky-500"
+            >
+              {PROJECT_TEMPLATES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Save / Open Actions */}
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={onSaveProject}
+              className="flex items-center justify-center gap-2 rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/60 hover:text-sky-200 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5 text-sky-400" />
+              <span>Сохранить проект</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenProject}
+              className="flex items-center justify-center gap-2 rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/60 hover:text-sky-200 whitespace-nowrap"
+            >
+              <Upload className="h-3.5 w-3.5 text-slate-400" />
+              <span>Открыть проект</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

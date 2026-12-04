@@ -97,3 +97,5 @@ export interface CpuSnapshot {
 }
 
 export type ExecutionStatus = 'idle' | 'running' | 'paused' | 'halted' | 'error';
+
+export type BootMode = 'rom' | 'fast';

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Keyboard, Volume2, VolumeX } from 'lucide-react';
 import { ZX_PALETTE } from '../z80/spectrum';
-import { ExecutionStatus } from '../types/ide';
+import { ExecutionStatus, BootMode } from '../types/ide';
 
 interface EmulatorScreenProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -11,6 +11,8 @@ interface EmulatorScreenProps {
   audioMuted: boolean;
   onToggleAudio: () => void;
   onKeyInput: (code: string, pressed: boolean) => void;
+  bootMode: BootMode;
+  onChangeBootMode: (mode: BootMode) => void;
 }
 
 const STATUS_LABELS: Record<ExecutionStatus, { text: string; color: string }> = {
@@ -29,8 +31,10 @@ export const EmulatorScreen: React.FC<EmulatorScreenProps> = ({
   audioMuted,
   onToggleAudio,
   onKeyInput,
+  bootMode,
+  onChangeBootMode,
 }) => {
-  const [scanlines, setScanlines] = useState(true);
+  const [scanlines, setScanlines] = useState(false);
   const [kbdFocused, setKbdFocused] = useState(false);
   const viewportRef = React.useRef<HTMLDivElement>(null);
   const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 336, h: 252 });
@@ -90,13 +94,23 @@ export const EmulatorScreen: React.FC<EmulatorScreenProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <span className="mr-1 hidden sm:inline font-mono text-[11px] text-slate-400 tabular-nums">
+          <select
+            aria-label="Режим запуска"
+            value={bootMode}
+            onChange={(e) => onChangeBootMode(e.target.value as BootMode)}
+            title="Старт через ROM (BASIC Ready): загрузка ПЗУ до © 1982 Sinclair Research Ltd, затем CALL ORG. Чистый старт (Fast Boot): сразу переход на ORG без запуска ПЗУ."
+            className="rounded border border-[#232A3B] bg-[#0B0E14] px-2 py-0.5 text-[11px] font-medium text-slate-300 outline-none focus:border-sky-500 whitespace-nowrap shrink-0"
+          >
+            <option value="rom">ROM (BASIC Ready)</option>
+            <option value="fast">Fast Boot (ORG)</option>
+          </select>
+          <span className="mr-1 hidden xl:inline font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
             T: {tStates.toLocaleString('ru-RU')}
           </span>
           <button
             type="button"
             onClick={() => setKbdFocused((v) => !v)}
-            title="Захват клавиатуры для ввода в эмулятор (IN $FE / Kempston)"
+            title="Захват клавиатуры для ввода в эмулятор (IN #FE / Kempston)"
             className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
               kbdFocused
                 ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'

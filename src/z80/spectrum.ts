@@ -1,6 +1,6 @@
-import { AssembledSegment, CallFrame, CpuSnapshot, SourceLocation } from '../types/ide';
+import { AssembledSegment, BootMode, CallFrame, CpuSnapshot, SourceLocation } from '../types/ide';
 import { MemoryBus, Z80Cpu } from './cpu';
-import { ZX_ROM_FONT } from './zxFont';
+import { decodeZx48Rom } from './zx48rom';
 
 // Standard ZX Spectrum 16-color palette (Normal 0..7, Bright 8..15)
 export const ZX_PALETTE: [number, number, number][] = [
@@ -22,12 +22,14 @@ export const ZX_PALETTE: [number, number, number][] = [
   [0xff, 0xff, 0xff], // 15: Bright White
 ];
 
-// 69,888 T-states per 50Hz PAL ZX Spectrum frame
+// 69,888 T-states per 50Hz PAL ZX Spectrum 48K frame
 export const TSTATES_PER_FRAME = 69888;
+
+const ZX48_ROM_BYTES = decodeZx48Rom();
 
 export class SpectrumMachine implements MemoryBus {
   memory = new Uint8Array(65536);
-  border = 0; // 0..7
+  border = 7; // 0..7
   beeperBit = 0;
   cpu: Z80Cpu;
 
@@ -55,7 +57,7 @@ export class SpectrumMachine implements MemoryBus {
       onCall: (targetAddr, returnAddr, callerAddr, spAtCall, kind) => {
         const label =
           this.addressToLabel.get(targetAddr) ||
-          (kind === 'INT' ? 'IM1_ISR ($0038)' : kind === 'RST' ? `RST $${targetAddr.toString(16).toUpperCase().padStart(2, '0')}` : `sub_${targetAddr.toString(16).toUpperCase().padStart(4, '0')}`);
+          (kind === 'INT' ? 'IM1_ISR (#0038)' : kind === 'RST' ? `RST #${targetAddr.toString(16).toUpperCase().padStart(2, '0')}` : `sub_${targetAddr.toString(16).toUpperCase().padStart(4, '0')}`);
         const callerLoc = this.sourceMap.get(callerAddr);
         this.callStack.push({
           id: this.nextFrameId++,
@@ -87,42 +89,7 @@ export class SpectrumMachine implements MemoryBus {
   }
 
   private initRom(): void {
-    // Clear ROM area
-    this.memory.fill(0, 0, 0x4000);
-
-    // Copy authentic ZX Spectrum 8x8 font to 0x3D00..0x3FFF
-    for (let i = 0; i < ZX_ROM_FONT.length; i++) {
-      this.memory[0x3d00 + i] = ZX_ROM_FONT[i];
-    }
-
-    // Minimal RST vectors: RET (0xC9)
-    for (const vec of [0x0000, 0x0008, 0x0010, 0x0018, 0x0020, 0x0028, 0x0030]) {
-      this.memory[vec] = 0xc9;
-    }
-
-    // IM 1 interrupt vector at 0x0038: EI; RET
-    this.memory[0x0038] = 0xfb; // EI
-    this.memory[0x0039] = 0xc9; // RET
-
-    // Minimal ROM CLS routine at 0x0DAF so CALL $0DAF works out of the box:
-    // LD HL, $4000; LD DE, $4001; LD BC, $17FF; LD (HL), $00; LDIR
-    // LD HL, $5800; LD DE, $5801; LD BC, $02FF; LD (HL), $38; LDIR; RET
-    const clsStub = [
-      0x21, 0x00, 0x40, // LD HL, $4000
-      0x11, 0x01, 0x40, // LD DE, $4001
-      0x01, 0xff, 0x17, // LD BC, $17FF
-      0x36, 0x00,       // LD (HL), 0
-      0xed, 0xb0,       // LDIR
-      0x21, 0x00, 0x58, // LD HL, $5800
-      0x11, 0x01, 0x58, // LD DE, $5801
-      0x01, 0xff, 0x02, // LD BC, $02FF
-      0x36, 0x38,       // LD (HL), $38 (white paper, black ink)
-      0xed, 0xb0,       // LDIR
-      0xc9,             // RET
-    ];
-    for (let i = 0; i < clsStub.length; i++) {
-      this.memory[0x0daf + i] = clsStub[i];
-    }
+    this.memory.set(ZX48_ROM_BYTES, 0);
   }
 
   resetMachine(entryPoint = 0x8000): void {
@@ -135,25 +102,80 @@ export class SpectrumMachine implements MemoryBus {
     this.recentWrites.clear();
     this.writeSeq = 1;
     this.cpu.reset(entryPoint, 0xff40);
+    this.cpu.iy = 0x5c3a; // Standard Spectrum IY pointer for ROM compatibility
+  }
+
+  bootRomToBasicReady(frames = 90): void {
+    this.memory.fill(0, 0x4000, 0x10000);
+    this.initRom();
+    this.border = 7;
+    this.callStack = [];
+    this.cpu.reset(0x0000, 0xffff);
+
+    for (let f = 0; f < frames; f++) {
+      let cyc = 0;
+      while (cyc < TSTATES_PER_FRAME) {
+        if (this.cpu.halted) {
+          cyc = TSTATES_PER_FRAME;
+          this.cpu.tStates += 4;
+          break;
+        }
+        cyc += this.cpu.step();
+      }
+      this.cpu.interrupt();
+    }
+
+    // Step out of the ROM IM1 ISR (#0038) so PC is cleanly at BASIC idle loop
+    let guard = 0;
+    while (this.callStack.some((f) => f.kind === 'INT') && guard++ < 1000) {
+      this.cpu.step();
+    }
+
+    this.callStack = [];
+    this.recentWrites.clear();
+    this.writeSeq = 1;
   }
 
   loadProgram(
     segments: AssembledSegment[],
     entryPoint: number,
     addressToLabel: Map<number, string>,
-    sourceMap: Map<number, SourceLocation>
+    sourceMap: Map<number, SourceLocation>,
+    bootMode: BootMode = 'rom'
   ): void {
-    this.resetMachine(entryPoint);
     this.addressToLabel = addressToLabel;
     this.sourceMap = sourceMap;
-    for (const seg of segments) {
-      for (let i = 0; i < seg.bytes.length; i++) {
-        const addr = (seg.org + i) & 0xffff;
-        if (addr >= 0x4000) {
-          this.memory[addr] = seg.bytes[i];
+
+    if (bootMode === 'rom') {
+      this.bootRomToBasicReady(90);
+      for (const seg of segments) {
+        for (let i = 0; i < seg.bytes.length; i++) {
+          const addr = (seg.org + i) & 0xffff;
+          if (addr >= 0x4000) {
+            this.memory[addr] = seg.bytes[i];
+          }
+        }
+      }
+      // Execute CALL entryPoint from BASIC Ready (push BASIC return address on stack)
+      const retAddr = this.cpu.pc & 0xffff;
+      this.cpu.sp = (this.cpu.sp - 1) & 0xffff;
+      this.memory[this.cpu.sp] = (retAddr >> 8) & 0xff;
+      this.cpu.sp = (this.cpu.sp - 1) & 0xffff;
+      this.memory[this.cpu.sp] = retAddr & 0xff;
+      this.cpu.pc = entryPoint & 0xffff;
+      this.cpu.halted = false;
+    } else {
+      this.resetMachine(entryPoint);
+      for (const seg of segments) {
+        for (let i = 0; i < seg.bytes.length; i++) {
+          const addr = (seg.org + i) & 0xffff;
+          if (addr >= 0x4000) {
+            this.memory[addr] = seg.bytes[i];
+          }
         }
       }
     }
+
     // Clear recentWrites after initial load so only runtime mutations flash
     this.recentWrites.clear();
     this.writeSeq = 1;
