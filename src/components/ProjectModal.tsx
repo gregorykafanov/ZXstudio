@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
-import { Download, FolderKanban, Upload, X } from 'lucide-react';
+import { Download, HelpCircle, Settings, Upload, X } from 'lucide-react';
 import { PROJECT_TEMPLATES } from '../fs/defaultProject';
+import { BootMode } from '../types/ide';
 
 interface ProjectModalProps {
   isOpen: boolean;
@@ -9,9 +10,16 @@ interface ProjectModalProps {
   onChangeProjectName: (name: string) => void;
   selectedTemplateId: string;
   onSelectTemplate: (templateId: string) => void;
+  bootMode: BootMode;
+  onChangeBootMode: (mode: BootMode) => void;
   onSaveProject: () => void;
   onOpenProject: () => void;
   resolvedFileName: string;
+  mobileMode: boolean;
+  onChangeMobileMode: (enabled: boolean) => void;
+  abbreviation: boolean;
+  onChangeAbbreviation: (enabled: boolean) => void;
+  onOpenHelp: () => void;
 }
 
 export const ProjectModal: React.FC<ProjectModalProps> = ({
@@ -21,9 +29,16 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
   onChangeProjectName,
   selectedTemplateId,
   onSelectTemplate,
+  bootMode,
+  onChangeBootMode,
   onSaveProject,
   onOpenProject,
   resolvedFileName,
+  mobileMode,
+  onChangeMobileMode,
+  abbreviation,
+  onChangeAbbreviation,
+  onOpenHelp,
 }) => {
   useEffect(() => {
     if (!isOpen) return;
@@ -49,12 +64,12 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md overflow-hidden rounded-lg border border-[#2C354A] bg-[#121620] shadow-2xl"
+        className="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-lg border border-[#2C354A] bg-[#121620] shadow-2xl"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#232A3B] px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#232A3B] px-5 py-3.5">
           <div className="flex items-center gap-2">
-            <FolderKanban className="h-4 w-4 text-sky-400" />
+            <Settings className="h-4 w-4 text-sky-400" />
             <h2 id="zxstudio-project-title" className="text-sm font-semibold text-slate-100">
               Проект
             </h2>
@@ -70,7 +85,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="space-y-4 p-5">
+        <div className="space-y-4 overflow-y-auto p-5">
           {/* Project Name */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
@@ -112,6 +127,23 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
             </select>
           </div>
 
+          {/* Boot Mode Selector */}
+          <div className="space-y-1.5">
+            <label htmlFor="zxstudio-boot-mode" className="block text-xs font-medium text-slate-300">
+              Режим запуска
+            </label>
+            <select
+              id="zxstudio-boot-mode"
+              value={bootMode}
+              onChange={(e) => onChangeBootMode(e.target.value as BootMode)}
+              title="Старт через ROM (BASIC Ready): загрузка ПЗУ до © 1982 Sinclair Research Ltd, затем CALL ORG. Чистый старт (Fast Boot): сразу переход на ORG без запуска ПЗУ."
+              className="w-full rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2 text-xs text-slate-200 outline-none transition-colors focus:border-sky-500"
+            >
+              <option value="rom">ROM (BASIC Ready)</option>
+              <option value="fast">Fast Boot (ORG)</option>
+            </select>
+          </div>
+
           {/* Save / Open Actions */}
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             <button
@@ -131,6 +163,56 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               <span>Открыть проект</span>
             </button>
           </div>
+
+          {/* Mobile layout toggle */}
+          <label
+            htmlFor="zxstudio-mobile-mode"
+            className="flex cursor-pointer items-start gap-2.5 rounded-md border border-[#232A3B] bg-[#0B0E14] px-3 py-2.5 transition-colors hover:border-sky-500/50"
+          >
+            <input
+              id="zxstudio-mobile-mode"
+              type="checkbox"
+              checked={mobileMode}
+              onChange={(e) => onChangeMobileMode(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-sky-500"
+            />
+            <span className="flex flex-col gap-0.5">
+              <span className="text-xs font-medium text-slate-200">Mobile</span>
+              <span className="text-[11px] leading-snug text-slate-400">
+                Скрывать правую панель на узких экранах и показывать переключатель «Код / Экран»
+              </span>
+            </span>
+          </label>
+
+          {/* Abbreviation (show text labels) toggle */}
+          <label
+            htmlFor="zxstudio-abbreviation-mode"
+            className="flex cursor-pointer items-start gap-2.5 rounded-md border border-[#232A3B] bg-[#0B0E14] px-3 py-2.5 transition-colors hover:border-sky-500/50"
+          >
+            <input
+              id="zxstudio-abbreviation-mode"
+              type="checkbox"
+              checked={abbreviation}
+              onChange={(e) => onChangeAbbreviation(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-sky-500"
+            />
+            <span className="flex flex-col gap-0.5">
+              <span className="text-xs font-medium text-slate-200">Abbreviation</span>
+              <span className="text-[11px] leading-snug text-slate-400">
+                Показывать подписи на кнопках управления и вкладках отладчика
+              </span>
+            </span>
+          </label>
+
+          {/* Help / Hotkeys trigger */}
+          <button
+            type="button"
+            onClick={onOpenHelp}
+            className="flex w-full items-center justify-center gap-2 rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/60 hover:text-sky-200"
+          >
+            <HelpCircle className="h-3.5 w-3.5 text-sky-400" />
+            <span>Справка и горячие клавиши ZXstudio</span>
+          </button>
         </div>
       </div>
     </div>

@@ -3,12 +3,13 @@ import {
   ArrowRight,
   ArrowUpFromLine,
   Binary,
-  FolderKanban,
-  HelpCircle,
+  ChevronLeft,
+  ChevronRight,
   Moon,
   Pause,
   Play,
   RotateCcw,
+  Settings,
   StepForward,
   Sun,
   Upload,
@@ -22,6 +23,7 @@ import { FileTree } from './components/FileTree';
 import { HelpModal } from './components/HelpModal';
 import { NumberConverterModal } from './components/NumberConverterModal';
 import { ProjectModal } from './components/ProjectModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ResizeHandle } from './components/ResizeHandle';
 import { DEMO_PROJECT_NODES, PROJECT_TEMPLATES } from './fs/defaultProject';
 import {
@@ -44,6 +46,10 @@ const STORAGE_KEY_LAYOUT = 'zxstudio_layout_v1';
 const STORAGE_KEY_WORKSPACE = 'zxstudio_workspace_v2';
 const STORAGE_KEY_BOOT_MODE = 'zxstudio_boot_mode_v1';
 const STORAGE_KEY_THEME = 'zxstudio_theme_v1';
+const STORAGE_KEY_MOBILE_MODE = 'zxstudio_mobile_mode_v1';
+const STORAGE_KEY_TREE_COLLAPSED = 'zxstudio_tree_collapsed_v1';
+const STORAGE_KEY_ABBREVIATION = 'zxstudio_abbreviation_v1';
+const STORAGE_KEY_RIGHT_COLLAPSED = 'zxstudio_right_collapsed_v1';
 
 interface SavedWorkspace {
   projectName: string;
@@ -192,6 +198,34 @@ export default function App() {
       return 'dark';
     }
   });
+  const [mobileMode, setMobileMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_MOBILE_MODE) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [projectTreeCollapsed, setProjectTreeCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_TREE_COLLAPSED) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [abbreviation, setAbbreviation] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_ABBREVIATION) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [rightPaneCollapsed, setRightPaneCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_RIGHT_COLLAPSED) === 'true';
+    } catch {
+      return false;
+    }
+  });
 
   const [layout, setLayout] = useState<LayoutSizes>(() => {
     try {
@@ -222,12 +256,48 @@ export default function App() {
     const root = document.documentElement;
     root.classList.toggle('dark', theme === 'dark');
     root.classList.toggle('light', theme === 'light');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'light' ? '#f8fafc' : '#0B0E14');
+    }
     try {
       localStorage.setItem(STORAGE_KEY_THEME, theme);
     } catch {
       // ignore
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_MOBILE_MODE, String(mobileMode));
+    } catch {
+      // ignore
+    }
+  }, [mobileMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_TREE_COLLAPSED, String(projectTreeCollapsed));
+    } catch {
+      // ignore
+    }
+  }, [projectTreeCollapsed]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_ABBREVIATION, String(abbreviation));
+    } catch {
+      // ignore
+    }
+  }, [abbreviation]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_RIGHT_COLLAPSED, String(rightPaneCollapsed));
+    } catch {
+      // ignore
+    }
+  }, [rightPaneCollapsed]);
 
   const startDrag = useCallback(
     (
@@ -1198,11 +1268,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => setProjectModalOpen(true)}
+            aria-label="Project"
             title={`Управление проектом: ${projectName || 'zxstudio-project'}`}
-            className="flex items-center gap-1.5 rounded-md border border-[#232A3B] bg-[#0B0E14] px-3 py-1 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/50 hover:text-sky-200 whitespace-nowrap shrink-0"
+            className={`flex items-center gap-1.5 rounded-md border border-[#232A3B] bg-[#0B0E14] py-1 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/50 hover:text-sky-200 whitespace-nowrap shrink-0 ${
+              abbreviation ? 'px-3' : 'px-2'
+            }`}
           >
-            <FolderKanban className="h-3.5 w-3.5 text-sky-400" />
-            <span>Project</span>
+            <Settings className="h-3.5 w-3.5 text-sky-400" />
+            {abbreviation && <span>Project</span>}
           </button>
 
           <input
@@ -1220,21 +1293,27 @@ export default function App() {
             <button
               type="button"
               onClick={handlePause}
+              aria-label="Pause"
               title="Пауза (F5)"
-              className="flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/15 whitespace-nowrap shrink-0"
+              className={`flex items-center gap-1.5 rounded py-1 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/15 whitespace-nowrap shrink-0 ${
+                abbreviation ? 'px-2.5' : 'px-2'
+              }`}
             >
               <Pause className="h-3.5 w-3.5" />
-              <span>Pause</span>
+              {abbreviation && <span>Pause</span>}
             </button>
           ) : (
             <button
               type="button"
               onClick={handleContinue}
+              aria-label="Continue"
               title="Продолжить выполнение (F5)"
-              className="flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/15 whitespace-nowrap shrink-0"
+              className={`flex items-center gap-1.5 rounded py-1 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/15 whitespace-nowrap shrink-0 ${
+                abbreviation ? 'px-2.5' : 'px-2'
+              }`}
             >
               <Play className="h-3.5 w-3.5" />
-              <span>Continue</span>
+              {abbreviation && <span>Continue</span>}
             </button>
           )}
 
@@ -1243,18 +1322,24 @@ export default function App() {
           <button
             type="button"
             onClick={handleStepInto}
+            aria-label="Step"
             title="Step — шаг с заходом в CALL (F11)"
-            className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0"
+            className={`flex items-center gap-1 rounded py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0 ${
+              abbreviation ? 'px-2.5' : 'px-2'
+            }`}
           >
             <ArrowRight className="h-3.5 w-3.5 text-sky-400" />
-            <span>Step</span>
+            {abbreviation && <span>Step</span>}
           </button>
 
           <button
             type="button"
             onClick={handleStepOver}
+            aria-label="Over"
             title="Over — шаг с обходом CALL/LDIR (F10)"
-            className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0"
+            className={`flex items-center gap-1 rounded py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0 ${
+              abbreviation ? 'px-2.5' : 'px-2'
+            }`}
           >
             <svg
               viewBox="0 0 24 24"
@@ -1270,17 +1355,20 @@ export default function App() {
               <path d="M15.5 12l4 1l1-4" />
               <circle cx="12" cy="17.5" r="2.25" fill="currentColor" stroke="none" />
             </svg>
-            <span>Over</span>
+            {abbreviation && <span>Over</span>}
           </button>
 
           <button
             type="button"
             onClick={handleStepOut}
+            aria-label="Out"
             title="Out — выход из текущей подпрограммы (Shift+F11)"
-            className="flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0"
+            className={`flex items-center gap-1 rounded py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0 ${
+              abbreviation ? 'px-2.5' : 'px-2'
+            }`}
           >
             <ArrowUpFromLine className="h-3.5 w-3.5 text-sky-400" />
-            <span>Out</span>
+            {abbreviation && <span>Out</span>}
           </button>
 
           <div className="h-4 w-px bg-[#232A3B]" />
@@ -1288,45 +1376,52 @@ export default function App() {
           <button
             type="button"
             onClick={handleReset}
+            aria-label="Reset"
             title="Сбросить CPU и память"
             className="flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-400 transition-colors hover:bg-white/[0.07] hover:text-slate-100 whitespace-nowrap shrink-0"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">Reset</span>
+            {abbreviation && <span className="hidden md:inline">Reset</span>}
           </button>
         </div>
 
         {/* Zone 3: Primary CTA Build & Run */}
         <div className="flex items-center gap-2 shrink-0">
-          <div className="flex lg:hidden items-center rounded border border-[#232A3B] bg-[#0B0E14] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setMobilePane('editor')}
-              className={`rounded px-2 py-1 whitespace-nowrap ${
-                mobilePane === 'editor' ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400'
-              }`}
-            >
-              Код
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobilePane('emulator')}
-              className={`rounded px-2 py-1 whitespace-nowrap ${
-                mobilePane === 'emulator' ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400'
-              }`}
-            >
-              Экран
-            </button>
-          </div>
+          {mobileMode && (
+            <div className="flex lg:hidden items-center rounded border border-[#232A3B] bg-[#0B0E14] p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setMobilePane('editor')}
+                className={`rounded px-2 py-1 whitespace-nowrap ${
+                  mobilePane === 'editor' ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400'
+                }`}
+              >
+                Код
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobilePane('emulator')}
+                className={`rounded px-2 py-1 whitespace-nowrap ${
+                  mobilePane === 'emulator' ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400'
+                }`}
+              >
+                Экран
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={handleBuildAndRun}
+            aria-label="Build and Run"
             title="Собрать проект из main.asm и запустить (Ctrl+Enter / F9)"
-            className="flex items-center gap-2 rounded-md bg-sky-500 px-4 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-sky-400 whitespace-nowrap shrink-0"
+            className={`flex items-center gap-2 rounded-md bg-sky-500 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-sky-400 whitespace-nowrap shrink-0 ${
+              abbreviation ? 'px-4' : 'px-2.5'
+            }`}
           >
             <StepForward className="h-3.5 w-3.5" />
-            <span>Build and Run</span>
+            {abbreviation && <span>Build and Run</span>}
           </button>
+          <PWAInstallButton showLabel={abbreviation} />
           <button
             type="button"
             onClick={() => setConverterOpen(true)}
@@ -1350,15 +1445,6 @@ export default function App() {
               <Moon className="h-4 w-4" />
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => setHelpOpen(true)}
-            aria-label="Справка и горячие клавиши"
-            title="Справка и подсказки"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-[#232A3B] bg-[#0B0E14] text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 shrink-0"
-          >
-            <HelpCircle className="h-4 w-4" />
-          </button>
         </div>
       </header>
 
@@ -1369,76 +1455,113 @@ export default function App() {
           ref={leftSectionRef}
           style={{ '--left-pane-w': `${layout.leftPct}%` } as React.CSSProperties}
           className={`${
-            mobilePane === 'editor' ? 'flex' : 'hidden lg:flex'
-          } w-full lg:w-[var(--left-pane-w)] lg:shrink-0 flex-col overflow-hidden`}
+            mobileMode
+              ? `${mobilePane === 'editor' ? 'flex' : 'hidden lg:flex'} w-full ${
+                  rightPaneCollapsed ? 'lg:flex-1' : 'lg:w-[var(--left-pane-w)] lg:shrink-0'
+                }`
+              : rightPaneCollapsed
+                ? 'flex flex-1 w-full'
+                : 'flex w-[var(--left-pane-w)] shrink-0'
+          } flex-col overflow-hidden`}
         >
           <div className="flex min-h-0 flex-1 overflow-hidden">
             {/* Project Explorer */}
-            <div
-              style={{ width: `${layout.treeWidth}px` }}
-              className="hidden sm:block shrink-0 overflow-hidden"
-            >
-              <FileTree
-                nodes={nodes}
-                activeFileId={activeNode.id}
-                onSelectFile={handleSelectFile}
-                onToggleFolder={handleToggleFolder}
-                onCreateNode={handleCreateNode}
-                onRenameNode={handleRenameNode}
-                onDeleteNode={handleDeleteNode}
-                getFilePath={(id) => filePathById.get(id) || ''}
-                errorFiles={errorFiles}
-              />
-            </div>
+            {!projectTreeCollapsed && (
+              <>
+                <div
+                  style={{ width: `${layout.treeWidth}px` }}
+                  className="hidden sm:block shrink-0 overflow-hidden"
+                >
+                  <FileTree
+                    nodes={nodes}
+                    activeFileId={activeNode.id}
+                    onSelectFile={handleSelectFile}
+                    onToggleFolder={handleToggleFolder}
+                    onCreateNode={handleCreateNode}
+                    onRenameNode={handleRenameNode}
+                    onDeleteNode={handleDeleteNode}
+                    getFilePath={(id) => filePathById.get(id) || ''}
+                    errorFiles={errorFiles}
+                    onCollapse={() => setProjectTreeCollapsed(true)}
+                  />
+                </div>
 
-            <div className="hidden sm:flex">
-              <ResizeHandle
-                direction="horizontal"
-                onDoubleClick={() => setLayout((l) => ({ ...l, treeWidth: DEFAULT_LAYOUT.treeWidth }))}
-                onDragStart={(e) => {
-                  const startX = e.clientX;
-                  const startW = layout.treeWidth;
-                  startDrag(e, 'col-resize', (ev) => {
-                    const next = Math.min(380, Math.max(130, startW + (ev.clientX - startX)));
-                    setLayout((l) => ({ ...l, treeWidth: next }));
-                  });
-                }}
-              />
-            </div>
+                <div className="hidden sm:flex">
+                  <ResizeHandle
+                    direction="horizontal"
+                    onDoubleClick={() => setLayout((l) => ({ ...l, treeWidth: DEFAULT_LAYOUT.treeWidth }))}
+                    onDragStart={(e) => {
+                      const startX = e.clientX;
+                      const startW = layout.treeWidth;
+                      startDrag(e, 'col-resize', (ev) => {
+                        const next = Math.min(380, Math.max(130, startW + (ev.clientX - startX)));
+                        setLayout((l) => ({ ...l, treeWidth: next }));
+                      });
+                    }}
+                  />
+                </div>
+              </>
+            )}
 
             {/* Editor Tabs + Code Editor */}
             <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-              <div className="flex items-center overflow-x-auto border-b border-[#232A3B] bg-[#0F131C]">
-                {openTabIds.map((tid) => {
-                  const n = nodes.find((node) => node.id === tid);
-                  if (!n) return null;
-                  const fp = filePathById.get(tid) || n.name;
-                  const active = tid === activeNode.id;
-                  const hasErr = errorFiles.has(fp);
-                  return (
-                    <div
-                      key={tid}
-                      onClick={() => setActiveFileId(tid)}
-                      className={`group flex cursor-pointer items-center gap-2 border-r border-[#232A3B] px-3 py-2 text-xs font-mono transition-colors whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-[#0B0E14] text-sky-300 border-t-2 border-t-sky-400'
-                          : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
-                      }`}
-                    >
-                      <span className={hasErr ? 'text-rose-400' : ''}>{fp}</span>
-                      {openTabIds.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => handleCloseTab(tid, e)}
-                          className="rounded p-0.5 text-slate-500 hover:bg-white/10 hover:text-slate-200"
-                          aria-label={`Закрыть ${fp}`}
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+              <div className="flex items-stretch border-b border-[#232A3B] bg-[#0F131C]">
+                {projectTreeCollapsed && (
+                  <button
+                    type="button"
+                    onClick={() => setProjectTreeCollapsed(false)}
+                    title="Показать панель «Проект»"
+                    aria-label="Показать панель Проект"
+                    className="hidden sm:flex shrink-0 items-center justify-center border-r border-[#232A3B] px-1.5 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-sky-300 cursor-pointer"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <div className="flex min-w-0 flex-1 items-center overflow-x-auto">
+                  {openTabIds.map((tid) => {
+                    const n = nodes.find((node) => node.id === tid);
+                    if (!n) return null;
+                    const fp = filePathById.get(tid) || n.name;
+                    const active = tid === activeNode.id;
+                    const hasErr = errorFiles.has(fp);
+                    return (
+                      <div
+                        key={tid}
+                        onClick={() => setActiveFileId(tid)}
+                        className={`group flex cursor-pointer items-center gap-2 border-r border-[#232A3B] px-3 py-2 text-xs font-mono transition-colors whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'bg-[#0B0E14] text-sky-300 border-t-2 border-t-sky-400'
+                            : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+                        }`}
+                      >
+                        <span className={hasErr ? 'text-rose-400' : ''}>{fp}</span>
+                        {openTabIds.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleCloseTab(tid, e)}
+                            className="rounded p-0.5 text-slate-500 hover:bg-white/10 hover:text-slate-200"
+                            aria-label={`Закрыть ${fp}`}
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                {rightPaneCollapsed && (
+                  <button
+                    type="button"
+                    onClick={() => setRightPaneCollapsed(false)}
+                    title="Показать правую панель (экран и отладчик)"
+                    aria-label="Показать правую панель"
+                    className={`${
+                      mobileMode ? 'hidden lg:flex' : 'flex'
+                    } shrink-0 items-center justify-center border-l border-[#232A3B] px-1.5 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-sky-300 cursor-pointer`}
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
 
               <div className="min-h-0 flex-1 overflow-hidden">
@@ -1490,28 +1613,40 @@ export default function App() {
         </section>
 
         {/* Main Center Splitter between Code (Left) & Emulator/Debugger (Right) */}
-        <div className="hidden lg:flex">
-          <ResizeHandle
-            direction="horizontal"
-            onDoubleClick={() => setLayout((l) => ({ ...l, leftPct: DEFAULT_LAYOUT.leftPct }))}
-            onDragStart={(e) => {
-              const ws = workspaceRef.current;
-              if (!ws) return;
-              const rect = ws.getBoundingClientRect();
-              startDrag(e, 'col-resize', (ev) => {
-                const pct = ((ev.clientX - rect.left) / rect.width) * 100;
-                const clamped = Math.min(78, Math.max(25, pct));
-                setLayout((l) => ({ ...l, leftPct: Number(clamped.toFixed(2)) }));
-              });
-            }}
-          />
-        </div>
+        {!rightPaneCollapsed && (
+          <div className={mobileMode ? 'hidden lg:flex' : 'flex'}>
+            <ResizeHandle
+              direction="horizontal"
+              onDoubleClick={() => setLayout((l) => ({ ...l, leftPct: DEFAULT_LAYOUT.leftPct }))}
+              onDragStart={(e) => {
+                const ws = workspaceRef.current;
+                if (!ws) return;
+                const rect = ws.getBoundingClientRect();
+                startDrag(e, 'col-resize', (ev) => {
+                  const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+                  const clamped = Math.min(78, Math.max(25, pct));
+                  setLayout((l) => ({ ...l, leftPct: Number(clamped.toFixed(2)) }));
+                });
+              }}
+            />
+          </div>
+        )}
 
         {/* RIGHT HALF: ZX Spectrum Emulator Screen + Live Debugger Inspector */}
         <section
           ref={rightSectionRef}
           className={`${
-            mobilePane === 'emulator' ? 'flex' : 'hidden lg:flex'
+            mobileMode
+              ? mobilePane === 'emulator'
+                ? rightPaneCollapsed
+                  ? 'flex lg:hidden'
+                  : 'flex'
+                : rightPaneCollapsed
+                  ? 'hidden'
+                  : 'hidden lg:flex'
+              : rightPaneCollapsed
+                ? 'hidden'
+                : 'flex'
           } min-w-0 flex-1 flex-col overflow-hidden bg-[#0F131C]`}
         >
           <div style={{ height: `${layout.screenHeight}px` }} className="shrink-0 overflow-hidden">
@@ -1527,8 +1662,8 @@ export default function App() {
                 machine.setAudioMuted(next);
               }}
               onKeyInput={(code, pressed) => machine.setKey(code, pressed)}
-              bootMode={bootMode}
-              onChangeBootMode={handleChangeBootMode}
+              onCollapse={() => setRightPaneCollapsed(true)}
+              hideCollapseOnMobile={mobileMode}
             />
           </div>
 
@@ -1561,6 +1696,7 @@ export default function App() {
               entryPoint={assembly?.entryPoint ?? 0x8000}
               onJumpToSource={jumpToSource}
               currentInstructionText={currentPcLabel}
+              showLabels={abbreviation}
             />
           </div>
         </section>
@@ -1573,9 +1709,19 @@ export default function App() {
         onChangeProjectName={setProjectName}
         selectedTemplateId={selectedTemplateId}
         onSelectTemplate={handleTemplateChange}
+        bootMode={bootMode}
+        onChangeBootMode={handleChangeBootMode}
         onSaveProject={handleSaveProjectToPc}
         onOpenProject={() => fileInputRef.current?.click()}
         resolvedFileName={getProjectFileName(projectName)}
+        mobileMode={mobileMode}
+        onChangeMobileMode={setMobileMode}
+        abbreviation={abbreviation}
+        onChangeAbbreviation={setAbbreviation}
+        onOpenHelp={() => {
+          setProjectModalOpen(false);
+          setHelpOpen(true);
+        }}
       />
       <NumberConverterModal isOpen={converterOpen} onClose={() => setConverterOpen(false)} />
       <HelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
@@ -1618,6 +1764,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

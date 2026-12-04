@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Keyboard, Volume2, VolumeX } from 'lucide-react';
+import { ChevronRight, Keyboard, Volume2, VolumeX } from 'lucide-react';
 import { ZX_PALETTE } from '../z80/spectrum';
-import { ExecutionStatus, BootMode } from '../types/ide';
+import { ExecutionStatus } from '../types/ide';
 
 interface EmulatorScreenProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -11,8 +11,8 @@ interface EmulatorScreenProps {
   audioMuted: boolean;
   onToggleAudio: () => void;
   onKeyInput: (code: string, pressed: boolean) => void;
-  bootMode: BootMode;
-  onChangeBootMode: (mode: BootMode) => void;
+  onCollapse?: () => void;
+  hideCollapseOnMobile?: boolean;
 }
 
 const STATUS_LABELS: Record<ExecutionStatus, { text: string; color: string }> = {
@@ -31,8 +31,8 @@ export const EmulatorScreen: React.FC<EmulatorScreenProps> = ({
   audioMuted,
   onToggleAudio,
   onKeyInput,
-  bootMode,
-  onChangeBootMode,
+  onCollapse,
+  hideCollapseOnMobile = true,
 }) => {
   const [scanlines, setScanlines] = useState(false);
   const [kbdFocused, setKbdFocused] = useState(false);
@@ -89,21 +89,24 @@ export const EmulatorScreen: React.FC<EmulatorScreenProps> = ({
     <div className="flex h-full flex-col overflow-hidden bg-[#0F131C]">
       {/* Screen Header */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#232A3B] px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              title="Скрыть правую панель"
+              aria-label="Скрыть правую панель"
+              className={`${
+                hideCollapseOnMobile ? 'hidden lg:flex' : 'flex'
+              } shrink-0 items-center justify-center rounded p-1 -ml-1 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-sky-300 cursor-pointer`}
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          )}
           <span className={`truncate text-xs font-medium ${statusInfo.color}`}>{statusInfo.text}</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <select
-            aria-label="Режим запуска"
-            value={bootMode}
-            onChange={(e) => onChangeBootMode(e.target.value as BootMode)}
-            title="Старт через ROM (BASIC Ready): загрузка ПЗУ до © 1982 Sinclair Research Ltd, затем CALL ORG. Чистый старт (Fast Boot): сразу переход на ORG без запуска ПЗУ."
-            className="rounded border border-[#232A3B] bg-[#0B0E14] px-2 py-0.5 text-[11px] font-medium text-slate-300 outline-none focus:border-sky-500 whitespace-nowrap shrink-0"
-          >
-            <option value="rom">ROM (BASIC Ready)</option>
-            <option value="fast">Fast Boot (ORG)</option>
-          </select>
           <span className="mr-1 hidden xl:inline font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
             T: {tStates.toLocaleString('ru-RU')}
           </span>

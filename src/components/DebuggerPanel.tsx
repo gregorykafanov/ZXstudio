@@ -20,6 +20,7 @@ interface DebuggerPanelProps {
   entryPoint: number;
   onJumpToSource: (filePath: string, line: number) => void;
   currentInstructionText?: string;
+  showLabels?: boolean;
 }
 
 type DebugTab = 'registers' | 'stack' | 'memory';
@@ -46,6 +47,7 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
   entryPoint,
   onJumpToSource,
   currentInstructionText,
+  showLabels = true,
 }) => {
   const [activeTab, setActiveTab] = useState<DebugTab>('registers');
   const [memBase, setMemBase] = useState<number>(0x4000);
@@ -123,38 +125,50 @@ export const DebuggerPanel: React.FC<DebuggerPanelProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('registers')}
-            className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            title="Регистры и флаги"
+            aria-label="Регистры и флаги"
+            className={`flex items-center gap-1.5 rounded py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              showLabels ? 'px-2.5' : 'px-2'
+            } ${
               activeTab === 'registers'
                 ? 'bg-sky-500/20 text-sky-200'
                 : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-200'
             }`}
           >
             <Cpu className="h-3.5 w-3.5" />
-            <span>Регистры и флаги</span>
+            {showLabels && <span>Регистры и флаги</span>}
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('stack')}
-            className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            title={`Стек вызовов (${callStack.length})`}
+            aria-label={`Стек вызовов (${callStack.length})`}
+            className={`flex items-center gap-1.5 rounded py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              showLabels ? 'px-2.5' : 'px-2'
+            } ${
               activeTab === 'stack'
                 ? 'bg-sky-500/20 text-sky-200'
                 : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-200'
             }`}
           >
             <Layers className="h-3.5 w-3.5" />
-            <span>Стек вызовов ({callStack.length})</span>
+            {showLabels && <span>Стек вызовов ({callStack.length})</span>}
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('memory')}
-            className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            title="Дамп памяти"
+            aria-label="Дамп памяти"
+            className={`flex items-center gap-1.5 rounded py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              showLabels ? 'px-2.5' : 'px-2'
+            } ${
               activeTab === 'memory'
                 ? 'bg-sky-500/20 text-sky-200'
                 : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-200'
             }`}
           >
             <HardDrive className="h-3.5 w-3.5" />
-            <span>Дамп памяти</span>
+            {showLabels && <span>Дамп памяти</span>}
           </button>
         </div>
 

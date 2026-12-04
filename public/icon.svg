@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="96" fill="#0B0E14"/>
+  <rect x="16" y="16" width="480" height="480" rx="84" stroke="#232A3B" stroke-width="8"/>
+  <!-- ZX Spectrum 4-stripe signature -->
+  <rect x="96" y="108" width="320" height="22" rx="6" fill="#EF4444"/>
+  <rect x="96" y="142" width="320" height="22" rx="6" fill="#F59E0B"/>
+  <rect x="96" y="176" width="320" height="22" rx="6" fill="#10B981"/>
+  <rect x="96" y="210" width="320" height="22" rx="6" fill="#06B6D4"/>
+  <!-- Bold geometric ZX monogram -->
+  <path d="M104 278H234L126 392H238" stroke="#F1F5F9" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M286 278L402 392M402 278L286 392" stroke="#38BDF8" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

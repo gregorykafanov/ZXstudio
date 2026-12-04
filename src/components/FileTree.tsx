@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   FileCode2,
   FilePlus,
@@ -22,6 +23,7 @@ interface FileTreeProps {
   onDeleteNode: (id: string) => void;
   getFilePath: (id: string) => string;
   errorFiles: Set<string>;
+  onCollapse?: () => void;
 }
 
 export const FileTree: React.FC<FileTreeProps> = ({
@@ -34,6 +36,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
   onDeleteNode,
   getFilePath,
   errorFiles,
+  onCollapse,
 }) => {
   const [creating, setCreating] = useState<{ parentId: string | null; type: 'file' | 'folder' } | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -246,7 +249,15 @@ export const FileTree: React.FC<FileTreeProps> = ({
   return (
     <div className="flex h-full flex-col bg-[#0F131C] select-none">
       <div className="flex items-center justify-between border-b border-[#232A3B] px-3 py-2">
-        <span className="text-xs font-semibold tracking-wide text-slate-300">Проект</span>
+        <button
+          type="button"
+          onClick={onCollapse}
+          title="Скрыть панель «Проект»"
+          className="group flex items-center gap-1 rounded px-1 py-0.5 -ml-1 text-xs font-semibold tracking-wide text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-sky-300 cursor-pointer"
+        >
+          <span>Проект</span>
+          <ChevronLeft className="h-3 w-3 text-slate-500 transition-colors group-hover:text-sky-300" />
+        </button>
         <div className="flex items-center gap-1">
           <button
             type="button"

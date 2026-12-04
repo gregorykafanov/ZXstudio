@@ -165,7 +165,8 @@ export const HelpModal: React.FC<HelpModalProps> = ({ isOpen, onClose }) => {
               <span className="font-mono text-slate-200">#8000</span> — код программы.
             </p>
             <p className="text-slate-400">
-              Режим запуска выбирается над экраном: <span className="text-slate-200">ROM (BASIC Ready)</span>{' '}
+              Режим запуска выбирается в окне <span className="text-slate-200">Project</span>:{' '}
+              <span className="text-slate-200">ROM (BASIC Ready)</span>{' '}
               (по умолчанию) инициализирует оригинальное ПЗУ 1982 года до экрана{' '}
               <span className="font-mono text-slate-200">© 1982 Sinclair Research Ltd</span>, затем
               вызывает ваш код через <span className="font-mono text-slate-200">CALL ORG</span>;{' '}
