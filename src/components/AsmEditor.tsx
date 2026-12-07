@@ -37,6 +37,7 @@ interface AsmEditorProps {
   projectSymbols: ProjectSymbolInfo[];
   jumpRequest?: { filePath: string; line: number; seq: number } | null;
   onJumpToSource?: (filePath: string, line: number) => void;
+  codeFontWeight?: number;
 }
 
 const STORAGE_KEY_FONT_SIZE = 'zxstudio_editor_font_size_v1';
@@ -44,7 +45,11 @@ const DEFAULT_FONT_SIZE = 14;
 const MIN_FONT_SIZE = 11;
 const MAX_FONT_SIZE = 28;
 
-const MNEMONIC_SET = new Set(Z80_INSTRUCTIONS.map((i) => i.label));
+const MNEMONIC_SET = new Set([
+  ...Z80_INSTRUCTIONS.map((i) => i.label),
+  'CPI', 'CPIR', 'CPD', 'CPDR', 'SLL', 'RLD', 'RRD', 'RETN',
+  'INI', 'INIR', 'IND', 'INDR', 'OUTI', 'OTIR', 'OUTD', 'OTDR',
+]);
 const DIRECTIVE_SET = new Set([
   ...Z80_DIRECTIVES.map((d) => d.label),
   'DEFB', 'DEFW', 'DEFS', 'DEFM', 'DM',
@@ -55,6 +60,7 @@ const REGISTER_SET = new Set([
   'IXH', 'IXL', 'IYH', 'IYL',
   'NZ', 'Z', 'NC', 'PO', 'PE', 'P', 'M',
 ]);
+const TOKEN_START_RE = /[;"'$#%0-9A-Za-z_.(),+\-*/&|^~:=<>]/;
 
 function renderHighlightedLine(line: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
@@ -135,7 +141,7 @@ function renderHighlightedLine(line: string): React.ReactNode[] {
           );
         } else if (REGISTER_SET.has(up)) {
           nodes.push(
-            <span key={key++} className="text-cyan-300">
+            <span key={key++} className="text-orange-400">
               {word}
             </span>
           );
@@ -164,7 +170,7 @@ function renderHighlightedLine(line: string): React.ReactNode[] {
 
     // Batch plain whitespace/other
     let j = i + 1;
-    while (j < line.length && !';"\'$#%0123456789A-Za-z_.(),+-*/&|^~:=<>'.includes(line[j])) {
+    while (j < line.length && !TOKEN_START_RE.test(line[j])) {
       j++;
     }
     nodes.push(<span key={key++}>{line.slice(i, j)}</span>);
@@ -186,6 +192,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   projectSymbols,
   jumpRequest,
   onJumpToSource,
+  codeFontWeight = 400,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
@@ -259,6 +266,16 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   const [acPos, setAcPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
 
   const lines = useMemo(() => content.split(/\r?\n/), [content]);
+
+  const isPlainTextFile = useMemo(() => {
+    const fileName = filePath.split('/').pop() || filePath;
+    return /\.(txt|md)(?:$|\.)/i.test(fileName);
+  }, [filePath]);
+
+  useEffect(() => {
+    setAcOpen(false);
+    setHoverLink(null);
+  }, [filePath]);
 
   const bpLines = useMemo(() => {
     const set = new Set<number>();
@@ -341,6 +358,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   };
 
   const resolveLinkAtPoint = (clientX: number, clientY: number): LinkTarget | null => {
+    if (isPlainTextFile) return null;
     const ta = textareaRef.current;
     if (!ta) return null;
     const rect = ta.getBoundingClientRect();
@@ -354,11 +372,11 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     const line = lines[lineIdx];
     const visualCol = Math.floor(relX / getCharWidth());
 
-    // Convert visual column (with tabSize=8) to char index in line
+    // Convert visual column (with tabSize=4) to char index in line
     let vCol = 0;
     let charIdx = -1;
     for (let i = 0; i < line.length; i++) {
-      const step = line[i] === '\t' ? 8 - (vCol % 8) : 1;
+      const step = line[i] === '\t' ? 4 - (vCol % 4) : 1;
       if (visualCol >= vCol && visualCol < vCol + step) {
         charIdx = i;
         break;
@@ -462,6 +480,10 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   };
 
   const triggerAutocomplete = (ta: HTMLTextAreaElement, force = false) => {
+    if (isPlainTextFile) {
+      setAcOpen(false);
+      return;
+    }
     const pos = ta.selectionStart;
     const text = ta.value;
     const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
@@ -720,17 +742,50 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
       }
     }
 
+    // Preserve leading indentation on Enter
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      const value = ta.value;
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+      const beforeCursorOnLine = value.slice(lineStart, start);
+      const indent = /^[ \t]*/.exec(beforeCursorOnLine)?.[0] ?? '';
+      const insertion = '\n' + indent;
+      const nextVal = value.slice(0, start) + insertion + value.slice(end);
+      const nextCaret = start + insertion.length;
+
+      onChange(nextVal);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.setSelectionRange(nextCaret, nextCaret);
+        const newLineIdx = el.value.slice(0, nextCaret).split('\n').length - 1;
+        const lineBottom = 12 + (newLineIdx + 1) * lineHeight + 12;
+        if (lineBottom > el.scrollTop + el.clientHeight) {
+          el.scrollTop = lineBottom - el.clientHeight;
+        }
+        updateCursorMeta(el);
+        handleScroll();
+      });
+      return;
+    }
+
     // Tab indentation when autocomplete is closed
     if (e.key === 'Tab') {
       e.preventDefault();
+      const value = ta.value;
       const start = ta.selectionStart;
       const end = ta.selectionEnd;
-      const spaces = '        ';
-      const nextVal = content.slice(0, start) + spaces + content.slice(end);
+      const spaces = '    ';
+      const nextVal = value.slice(0, start) + spaces + value.slice(end);
       onChange(nextVal);
       requestAnimationFrame(() => {
-        if (textareaRef.current) {
-          textareaRef.current.setSelectionRange(start + spaces.length, start + spaces.length);
+        const el = textareaRef.current;
+        if (el) {
+          el.setSelectionRange(start + spaces.length, start + spaces.length);
+          updateCursorMeta(el);
+          handleScroll();
         }
       });
     }
@@ -739,7 +794,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   const kindBadge: Record<AutocompleteItem['kind'], { text: string; cls: string }> = {
     instruction: { text: 'OP', cls: 'text-sky-400' },
     directive: { text: 'DIR', cls: 'text-rose-400' },
-    register: { text: 'REG', cls: 'text-cyan-300' },
+    register: { text: 'REG', cls: 'text-orange-400' },
     label: { text: 'LBL', cls: 'text-violet-300' },
     constant: { text: 'EQU', cls: 'text-emerald-300' },
     file: { text: 'FILE', cls: 'text-amber-300' },
@@ -805,7 +860,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
         </div>
 
         {/* Code surface: synchronized highlight layer + editable textarea */}
-        <div className="relative flex-1 overflow-hidden">
+        <div className="asm-editor-surface relative flex-1 overflow-hidden">
           {/* Active line & error row background */}
           <div
             className="pointer-events-none absolute inset-0 overflow-hidden"
@@ -844,7 +899,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
             ref={charMeasureRef}
             aria-hidden="true"
             className="code-highlight-layer pointer-events-none invisible absolute"
-            style={{ fontSize: `${fontSize}px` }}
+            style={{ fontSize: `${fontSize}px`, fontWeight: codeFontWeight }}
           >
             0000000000
           </span>
@@ -861,11 +916,22 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                 padding: '12px',
                 fontSize: `${fontSize}px`,
                 lineHeight: `${lineHeight}px`,
-                tabSize: 8,
+                fontWeight: codeFontWeight,
+                tabSize: 4,
                 transform: `translate3d(${-scrollLeft}px, ${-scrollTop}px, 0)`,
               }}
             >
               {lines.map((line, idx) => {
+                if (isPlainTextFile) {
+                  return (
+                    <div
+                      key={idx}
+                      style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
+                    >
+                      <span className="text-slate-100">{line.length > 0 ? line : ' '}</span>
+                    </div>
+                  );
+                }
                 if (hoverLink && hoverLink.lineIdx === idx) {
                   const before = line.slice(0, hoverLink.startCol);
                   const mid = line.slice(hoverLink.startCol, hoverLink.endCol);
@@ -952,7 +1018,8 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
               padding: '12px',
               fontSize: `${fontSize}px`,
               lineHeight: `${lineHeight}px`,
-              tabSize: 8,
+              fontWeight: codeFontWeight,
+              tabSize: 4,
             }}
           />
 
@@ -1004,10 +1071,10 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
         <div className="flex min-w-0 items-center gap-3">
           <span className="truncate">{filePath}</span>
           <span className="shrink-0">
-            Стр {cursorLine}, Стл {cursorCol}
+            Ln {cursorLine}, Col {cursorCol}
           </span>
           {activeDebugLine !== null && (
-            <span className="shrink-0 text-sky-400">Пауза на стр. {activeDebugLine}</span>
+            <span className="shrink-0 text-sky-400">Paused at ln {activeDebugLine}</span>
           )}
           {hoverLink && (
             <span className="truncate text-sky-300">→ {hoverLink.label}</span>

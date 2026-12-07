@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { Download, HelpCircle, Settings, Upload, X } from 'lucide-react';
 import { PROJECT_TEMPLATES } from '../fs/defaultProject';
 import { BootMode } from '../types/ide';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProjectModalProps {
   isOpen: boolean;
@@ -19,6 +20,12 @@ interface ProjectModalProps {
   onChangeMobileMode: (enabled: boolean) => void;
   abbreviation: boolean;
   onChangeAbbreviation: (enabled: boolean) => void;
+  lockLayout: boolean;
+  onChangeLockLayout: (locked: boolean) => void;
+  codeFontWeight: number;
+  onChangeCodeFontWeight: (weight: number) => void;
+  swapBottomPanes: boolean;
+  onChangeSwapBottomPanes: (swapped: boolean) => void;
   onOpenHelp: () => void;
 }
 
@@ -38,6 +45,12 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
   onChangeMobileMode,
   abbreviation,
   onChangeAbbreviation,
+  lockLayout,
+  onChangeLockLayout,
+  codeFontWeight,
+  onChangeCodeFontWeight,
+  swapBottomPanes,
+  onChangeSwapBottomPanes,
   onOpenHelp,
 }) => {
   useEffect(() => {
@@ -144,6 +157,24 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
             </select>
           </div>
 
+          {/* Code Font Weight Selector */}
+          <div className="space-y-1.5">
+            <label htmlFor="zxstudio-code-font-weight" className="block text-xs font-medium text-slate-300">
+              Вес шрифта
+            </label>
+            <select
+              id="zxstudio-code-font-weight"
+              value={codeFontWeight}
+              onChange={(e) => onChangeCodeFontWeight(Number(e.target.value))}
+              className="w-full rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2 text-xs text-slate-200 outline-none transition-colors focus:border-sky-500"
+            >
+              <option value={400}>Обычный (400)</option>
+              <option value={500}>Средний (500)</option>
+              <option value={600}>Полужирный (600)</option>
+              <option value={700}>Жирный (700)</option>
+            </select>
+          </div>
+
           {/* Save / Open Actions */}
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             <button
@@ -203,6 +234,49 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               </span>
             </span>
           </label>
+
+          {/* Lock panel sizes toggle */}
+          <label
+            htmlFor="zxstudio-lock-layout"
+            className="flex cursor-pointer items-start gap-2.5 rounded-md border border-[#232A3B] bg-[#0B0E14] px-3 py-2.5 transition-colors hover:border-sky-500/50"
+          >
+            <input
+              id="zxstudio-lock-layout"
+              type="checkbox"
+              checked={lockLayout}
+              onChange={(e) => onChangeLockLayout(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-sky-500"
+            />
+            <span className="flex flex-col gap-0.5">
+              <span className="text-xs font-medium text-slate-200">Зафиксировать панели</span>
+              <span className="text-[11px] leading-snug text-slate-400">
+                Отключает перетаскивание границ (удобно при скролле на сенсорных экранах и Onyx Boox)
+              </span>
+            </span>
+          </label>
+
+          {/* Swap Console and Debugger bottom panels toggle */}
+          <label
+            htmlFor="zxstudio-swap-bottom-panes"
+            className="flex cursor-pointer items-start gap-2.5 rounded-md border border-[#232A3B] bg-[#0B0E14] px-3 py-2.5 transition-colors hover:border-sky-500/50"
+          >
+            <input
+              id="zxstudio-swap-bottom-panes"
+              type="checkbox"
+              checked={swapBottomPanes}
+              onChange={(e) => onChangeSwapBottomPanes(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-sky-500"
+            />
+            <span className="flex flex-col gap-0.5">
+              <span className="text-xs font-medium text-slate-200">Отладчик под кодом</span>
+              <span className="text-[11px] leading-snug text-slate-400">
+                Меняет местами «Регистры, стек, дамп» и «Консоль, ошибки, символы»
+              </span>
+            </span>
+          </label>
+
+          {/* Install PWA */}
+          <PWAInstallButton variant="modal" />
 
           {/* Help / Hotkeys trigger */}
           <button

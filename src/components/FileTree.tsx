@@ -5,13 +5,16 @@ import {
   ChevronRight,
   FileCode2,
   FilePlus,
+  FileText,
   Folder,
   FolderOpen,
   FolderPlus,
   Pencil,
+  RotateCcw,
   Trash2,
+  X,
 } from 'lucide-react';
-import { ProjectNode } from '../types/ide';
+import { DeletedEntry, ProjectNode } from '../types/ide';
 
 interface FileTreeProps {
   nodes: ProjectNode[];
@@ -24,6 +27,11 @@ interface FileTreeProps {
   getFilePath: (id: string) => string;
   errorFiles: Set<string>;
   onCollapse?: () => void;
+  deletedEntries: DeletedEntry[];
+  lastDeletedId: string | null;
+  onDismissLastDeleted: () => void;
+  onRestoreDeleted: (trashId: string) => void;
+  onPurgeDeleted: (trashId?: string) => void;
 }
 
 export const FileTree: React.FC<FileTreeProps> = ({
@@ -37,11 +45,21 @@ export const FileTree: React.FC<FileTreeProps> = ({
   getFilePath,
   errorFiles,
   onCollapse,
+  deletedEntries,
+  lastDeletedId,
+  onDismissLastDeleted,
+  onRestoreDeleted,
+  onPurgeDeleted,
 }) => {
   const [creating, setCreating] = useState<{ parentId: string | null; type: 'file' | 'folder' } | null>(null);
   const [draftName, setDraftName] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [trashOpen, setTrashOpen] = useState(false);
+
+  const lastDeletedEntry = lastDeletedId
+    ? deletedEntries.find((entry) => entry.id === lastDeletedId) ?? null
+    : null;
 
   const submitCreate = () => {
     const trimmed = draftName.trim();
@@ -128,15 +146,19 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     ) : (
                       <>
                         <span className="w-3.5 shrink-0" />
-                        <FileCode2
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            hasError
-                              ? 'text-rose-400'
-                              : isMain
-                                ? 'text-emerald-400'
-                                : 'text-sky-400/80'
-                          }`}
-                        />
+                        {/\.(txt|md)(?:$|\.)/i.test(node.name) ? (
+                          <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        ) : (
+                          <FileCode2
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              hasError
+                                ? 'text-rose-400'
+                                : isMain
+                                  ? 'text-emerald-400'
+                                  : 'text-sky-400/80'
+                            }`}
+                          />
+                        )}
                       </>
                     )}
                     <span
@@ -303,6 +325,118 @@ export const FileTree: React.FC<FileTreeProps> = ({
         )}
         {renderBranch(null, 0)}
       </div>
+
+      {lastDeletedEntry && (
+        <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-[#232A3B] bg-[#121722] px-2.5 py-1.5 text-[11px]">
+          <span className="truncate text-slate-300" title={lastDeletedEntry.originalPath}>
+            Удалено:{' '}
+            <span className="font-mono font-medium text-slate-100">
+              {lastDeletedEntry.rootName}
+            </span>
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onRestoreDeleted(lastDeletedEntry.id)}
+              className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[11px] font-medium text-sky-300 transition-colors hover:bg-sky-500/30 cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Вернуть</span>
+            </button>
+            <button
+              type="button"
+              onClick={onDismissLastDeleted}
+              aria-label="Скрыть уведомление"
+              title="Скрыть"
+              className="rounded p-0.5 text-slate-500 transition-colors hover:bg-white/[0.06] hover:text-slate-200 cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {deletedEntries.length > 0 && (
+        <div className="shrink-0 border-t border-[#232A3B] bg-[#0B0E14]">
+          <div
+            onClick={() => setTrashOpen((v) => !v)}
+            className="flex cursor-pointer items-center justify-between gap-1 px-2.5 py-1.5 text-[11px] text-slate-400 transition-colors hover:bg-white/[0.04] hover:text-slate-200"
+          >
+            <span className="flex items-center gap-1.5 font-medium">
+              {trashOpen ? (
+                <ChevronDown className="h-3 w-3 text-slate-500" />
+              ) : (
+                <ChevronRight className="h-3 w-3 text-slate-500" />
+              )}
+              <Trash2 className="h-3 w-3 text-slate-400" />
+              <span>Корзина ({deletedEntries.length})</span>
+            </span>
+            {trashOpen && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPurgeDeleted();
+                }}
+                title="Очистить корзину"
+                className="rounded px-1 py-0.5 text-[10px] text-slate-500 transition-colors hover:bg-rose-500/20 hover:text-rose-300 cursor-pointer"
+              >
+                Очистить
+              </button>
+            )}
+          </div>
+
+          {trashOpen && (
+            <div className="max-h-40 overflow-y-auto border-t border-[#232A3B] py-1">
+              {deletedEntries.map((entry) => {
+                const fileCount = entry.nodes.filter((n) => n.type === 'file').length;
+                return (
+                  <div
+                    key={entry.id}
+                    className="flex items-center justify-between gap-1.5 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-white/[0.04]"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5" title={entry.originalPath}>
+                      {entry.rootType === 'folder' ? (
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
+                      ) : /\.(txt|md)(?:$|\.)/i.test(entry.rootName) ? (
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      ) : (
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
+                      )}
+                      <span className="truncate font-mono">{entry.originalPath}</span>
+                      {entry.rootType === 'folder' && (
+                        <span className="shrink-0 text-[10px] text-slate-500">
+                          ({fileCount})
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => onRestoreDeleted(entry.id)}
+                        title="Восстановить"
+                        aria-label={`Восстановить ${entry.rootName}`}
+                        className="rounded p-1 text-sky-400 transition-colors hover:bg-sky-500/20 hover:text-sky-300 cursor-pointer"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onPurgeDeleted(entry.id)}
+                        title="Удалить навсегда"
+                        aria-label={`Удалить навсегда ${entry.rootName}`}
+                        className="rounded p-1 text-slate-500 transition-colors hover:bg-rose-500/20 hover:text-rose-300 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

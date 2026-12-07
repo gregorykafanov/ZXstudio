@@ -15,6 +15,7 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
+          lang: 'ru',
           name: 'ZXstudio — Z80 IDE & ZX Spectrum',
           short_name: 'ZXstudio',
           description:

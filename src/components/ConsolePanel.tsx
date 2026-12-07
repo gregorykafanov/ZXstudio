@@ -27,8 +27,8 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
 
   return (
     <div className="flex h-full flex-col bg-[#0F131C]">
-      <div className="flex items-center justify-between border-b border-[#232A3B] px-3 py-1.5">
-        <div className="flex items-center gap-1">
+      <div className="flex items-center justify-between gap-2 border-b border-[#232A3B] px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
           <button
             type="button"
             onClick={() => setTab('log')}

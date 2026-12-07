@@ -9,6 +9,17 @@ export interface ProjectNode {
   isOpen?: boolean; // present when type === 'folder'
 }
 
+export interface DeletedEntry {
+  id: string;
+  rootId: string;
+  rootName: string;
+  rootType: NodeType;
+  rootParentId: string | null;
+  originalPath: string;
+  nodes: ProjectNode[];
+  deletedAt: number;
+}
+
 export interface Breakpoint {
   id: string;
   filePath: string;

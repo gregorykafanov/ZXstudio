@@ -12,6 +12,7 @@ import {
   Settings,
   StepForward,
   Sun,
+  Sunset,
   Upload,
   X,
 } from 'lucide-react';
@@ -23,7 +24,7 @@ import { FileTree } from './components/FileTree';
 import { HelpModal } from './components/HelpModal';
 import { NumberConverterModal } from './components/NumberConverterModal';
 import { ProjectModal } from './components/ProjectModal';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { ResizeHandle } from './components/ResizeHandle';
 import { DEMO_PROJECT_NODES, PROJECT_TEMPLATES } from './fs/defaultProject';
 import {
@@ -34,6 +35,7 @@ import {
   CompileDiagnostic,
   ConsoleEntry,
   CpuSnapshot,
+  DeletedEntry,
   ExecutionStatus,
   ProjectNode,
 } from './types/ide';
@@ -50,6 +52,10 @@ const STORAGE_KEY_MOBILE_MODE = 'zxstudio_mobile_mode_v1';
 const STORAGE_KEY_TREE_COLLAPSED = 'zxstudio_tree_collapsed_v1';
 const STORAGE_KEY_ABBREVIATION = 'zxstudio_abbreviation_v1';
 const STORAGE_KEY_RIGHT_COLLAPSED = 'zxstudio_right_collapsed_v1';
+const STORAGE_KEY_LOCK_LAYOUT = 'zxstudio_lock_layout_v1';
+const STORAGE_KEY_CODE_FONT_WEIGHT = 'zxstudio_code_font_weight_v1';
+const STORAGE_KEY_TRASH = 'zxstudio_trash_v1';
+const STORAGE_KEY_SWAP_BOTTOM_PANES = 'zxstudio_swap_bottom_panes_v2';
 
 interface SavedWorkspace {
   projectName: string;
@@ -174,6 +180,19 @@ export default function App() {
 
   const [nodes, setNodes] = useState<ProjectNode[]>(initialWs.nodes);
   const [breakpoints, setBreakpoints] = useState<Breakpoint[]>(initialWs.breakpoints);
+  const [deletedEntries, setDeletedEntries] = useState<DeletedEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_TRASH);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [lastDeletedId, setLastDeletedId] = useState<string | null>(null);
 
   const firstFile = useMemo(
     () =>
@@ -191,9 +210,11 @@ export default function App() {
   const [converterOpen, setConverterOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+  const [theme, setTheme] = useState<'dark' | 'light' | 'dusk'>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEY_THEME) === 'light' ? 'light' : 'dark';
+      const saved = localStorage.getItem(STORAGE_KEY_THEME);
+      if (saved === 'light' || saved === 'dusk') return saved;
+      return 'dark';
     } catch {
       return 'dark';
     }
@@ -226,6 +247,31 @@ export default function App() {
       return false;
     }
   });
+  const [lockLayout, setLockLayout] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_LOCK_LAYOUT) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [codeFontWeight, setCodeFontWeight] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(STORAGE_KEY_CODE_FONT_WEIGHT));
+      if (saved === 400 || saved === 500 || saved === 600 || saved === 700) {
+        return saved;
+      }
+      return 400;
+    } catch {
+      return 400;
+    }
+  });
+  const [swapBottomPanes, setSwapBottomPanes] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_SWAP_BOTTOM_PANES) !== 'false';
+    } catch {
+      return true;
+    }
+  });
 
   const [layout, setLayout] = useState<LayoutSizes>(() => {
     try {
@@ -256,6 +302,7 @@ export default function App() {
     const root = document.documentElement;
     root.classList.toggle('dark', theme === 'dark');
     root.classList.toggle('light', theme === 'light');
+    root.classList.toggle('dusk', theme === 'dusk');
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute('content', theme === 'light' ? '#f8fafc' : '#0B0E14');
@@ -299,28 +346,107 @@ export default function App() {
     }
   }, [rightPaneCollapsed]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_LOCK_LAYOUT, String(lockLayout));
+    } catch {
+      // ignore
+    }
+  }, [lockLayout]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_CODE_FONT_WEIGHT, String(codeFontWeight));
+    } catch {
+      // ignore
+    }
+  }, [codeFontWeight]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_SWAP_BOTTOM_PANES, String(swapBottomPanes));
+    } catch {
+      // ignore
+    }
+  }, [swapBottomPanes]);
+
   const startDrag = useCallback(
     (
       e: React.PointerEvent<HTMLDivElement>,
       cursor: 'col-resize' | 'row-resize',
       onMove: (ev: PointerEvent) => void
     ) => {
+      if (lockLayout) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
       e.preventDefault();
+      const target = e.currentTarget;
+      const pointerId = e.pointerId;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const isTouchLike = e.pointerType === 'touch' || e.pointerType === 'pen';
+      let activated = !isTouchLike;
+
+      try {
+        target.setPointerCapture(pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+
       document.body.style.userSelect = 'none';
       document.body.style.cursor = cursor;
 
-      const handleMove = (ev: PointerEvent) => onMove(ev);
-      const handleUp = () => {
+      const cleanup = () => {
         document.body.style.userSelect = '';
         document.body.style.cursor = '';
         window.removeEventListener('pointermove', handleMove);
-        window.removeEventListener('pointerup', handleUp);
+        window.removeEventListener('pointerup', handleEnd);
+        window.removeEventListener('pointercancel', handleEnd);
+        window.removeEventListener('blur', cleanup);
+        target.removeEventListener('lostpointercapture', cleanup);
+        try {
+          if (target.hasPointerCapture(pointerId)) {
+            target.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // ignore
+        }
+      };
+
+      const handleMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        if (ev.pointerType === 'mouse' && ev.buttons === 0) {
+          cleanup();
+          return;
+        }
+        if (!activated) {
+          const dx = Math.abs(ev.clientX - startX);
+          const dy = Math.abs(ev.clientY - startY);
+          const primary = cursor === 'col-resize' ? dx : dy;
+          const orthogonal = cursor === 'col-resize' ? dy : dx;
+          // Cancel immediately if user is scrolling orthogonally on touch/pen
+          if (orthogonal > 10 && orthogonal > primary) {
+            cleanup();
+            return;
+          }
+          if (primary < 8) return;
+          activated = true;
+        }
+        onMove(ev);
+      };
+
+      const handleEnd = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        cleanup();
       };
 
       window.addEventListener('pointermove', handleMove);
-      window.addEventListener('pointerup', handleUp);
+      window.addEventListener('pointerup', handleEnd);
+      window.addEventListener('pointercancel', handleEnd);
+      window.addEventListener('blur', cleanup);
+      target.addEventListener('lostpointercapture', cleanup);
     },
-    []
+    [lockLayout]
   );
 
   // Persist complete project workspace (name, files, tabs, active file, template, breakpoints)
@@ -355,6 +481,22 @@ export default function App() {
   useEffect(() => {
     flushWorkspace();
   }, [projectName, nodes, breakpoints, activeFileId, openTabIds, selectedTemplateId, flushWorkspace]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_TRASH, JSON.stringify(deletedEntries));
+    } catch {
+      // ignore
+    }
+  }, [deletedEntries]);
+
+  useEffect(() => {
+    if (!lastDeletedId) return;
+    const timer = window.setTimeout(() => {
+      setLastDeletedId((curr) => (curr === lastDeletedId ? null : curr));
+    }, 10000);
+    return () => window.clearTimeout(timer);
+  }, [lastDeletedId]);
 
   useEffect(() => {
     const onUnload = () => flushWorkspace();
@@ -452,7 +594,7 @@ export default function App() {
       scope?: string;
     }[] = [];
     for (const n of nodes) {
-      if (n.type !== 'file' || !n.content) continue;
+      if (n.type !== 'file' || !n.content || /\.(txt|md)(?:$|\.)/i.test(n.name)) continue;
       const fp = filePathById.get(n.id) || n.name;
       const lines = n.content.split(/\r?\n/);
       let curScope = '';
@@ -934,6 +1076,10 @@ export default function App() {
   };
 
   const handleDeleteNode = (id: string) => {
+    const targetNode = nodes.find((n) => n.id === id);
+    if (!targetNode) return;
+    if (targetNode.parentId === null && targetNode.name === 'main.asm') return;
+
     const toRemove = new Set<string>([id]);
     let added = true;
     while (added) {
@@ -945,6 +1091,21 @@ export default function App() {
         }
       }
     }
+
+    const removedNodes = nodes.filter((n) => toRemove.has(n.id)).map((n) => ({ ...n }));
+    const trashEntry: DeletedEntry = {
+      id: `trash-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      rootId: targetNode.id,
+      rootName: targetNode.name,
+      rootType: targetNode.type,
+      rootParentId: targetNode.parentId,
+      originalPath: buildPathForNode(id, nodes) || targetNode.name,
+      nodes: removedNodes,
+      deletedAt: Date.now(),
+    };
+    setDeletedEntries((prev) => [trashEntry, ...prev].slice(0, 20));
+    setLastDeletedId(trashEntry.id);
+
     const nextNodes = nodes.filter((n) => !toRemove.has(n.id));
     setNodes(nextNodes);
     const nextTabs = openTabIds.filter((tid) => !toRemove.has(tid));
@@ -959,6 +1120,77 @@ export default function App() {
       }
     }
   };
+
+  const handleRestoreDeleted = useCallback(
+    (trashId: string) => {
+      const entry = deletedEntries.find((e) => e.id === trashId);
+      if (!entry) return;
+
+      const parentExists =
+        entry.rootParentId === null ||
+        nodes.some((n) => n.id === entry.rootParentId && n.type === 'folder');
+      const resolvedParentId = parentExists ? entry.rootParentId : null;
+
+      const siblingNames = new Set(
+        nodes.filter((n) => n.parentId === resolvedParentId).map((n) => n.name)
+      );
+      let uniqueName = entry.rootName;
+      if (siblingNames.has(uniqueName)) {
+        const dotIdx = entry.rootType === 'file' ? uniqueName.lastIndexOf('.') : -1;
+        const base = dotIdx > 0 ? uniqueName.slice(0, dotIdx) : uniqueName;
+        const ext = dotIdx > 0 ? uniqueName.slice(dotIdx) : '';
+        let suffix = 1;
+        do {
+          uniqueName =
+            suffix === 1 ? `${base}_restored${ext}` : `${base}_restored_${suffix}${ext}`;
+          suffix++;
+        } while (siblingNames.has(uniqueName));
+      }
+
+      const existingIds = new Set(nodes.map((n) => n.id));
+      const nodesToRestore = entry.nodes
+        .filter((n) => !existingIds.has(n.id))
+        .map((n) => {
+          if (n.id === entry.rootId) {
+            return {
+              ...n,
+              parentId: resolvedParentId,
+              name: uniqueName,
+              ...(n.type === 'folder' ? { isOpen: true } : {}),
+            };
+          }
+          return { ...n };
+        });
+
+      if (nodesToRestore.length > 0) {
+        setNodes((prev) => [...prev, ...nodesToRestore]);
+      }
+
+      setDeletedEntries((prev) => prev.filter((e) => e.id !== trashId));
+      setLastDeletedId((curr) => (curr === trashId ? null : curr));
+
+      if (entry.rootType === 'file' && nodesToRestore.some((n) => n.id === entry.rootId)) {
+        setActiveFileId(entry.rootId);
+        setOpenTabIds((prev) => (prev.includes(entry.rootId) ? prev : [...prev, entry.rootId]));
+      }
+
+      appendLog(
+        'info',
+        `Восстановлен${entry.rootType === 'folder' ? 'а папка' : ' файл'}: ${uniqueName}`
+      );
+    },
+    [deletedEntries, nodes, appendLog]
+  );
+
+  const handlePurgeDeleted = useCallback((trashId?: string) => {
+    if (trashId) {
+      setDeletedEntries((prev) => prev.filter((e) => e.id !== trashId));
+      setLastDeletedId((curr) => (curr === trashId ? null : curr));
+    } else {
+      setDeletedEntries([]);
+      setLastDeletedId(null);
+    }
+  }, []);
 
   const handleUpdateFileContent = (content: string) => {
     setNodes((prev) => prev.map((n) => (n.id === activeFileId ? { ...n, content } : n)));
@@ -983,6 +1215,8 @@ export default function App() {
     setSelectedTemplateId(templateId);
     setStatus('idle');
     setBreakpoints([]);
+    setDeletedEntries([]);
+    setLastDeletedId(null);
     setAssembly(null);
     const cloned = tpl.nodes.map((n) => ({ ...n }));
     setNodes(cloned);
@@ -1142,6 +1376,8 @@ export default function App() {
           setProjectName(loadedName);
           setNodes(parsed.nodes);
           setBreakpoints(Array.isArray(parsed.breakpoints) ? parsed.breakpoints : []);
+          setDeletedEntries([]);
+          setLastDeletedId(null);
           setActiveFileId(nextActive);
           setOpenTabIds(validTabs.length > 0 ? validTabs : [nextActive]);
           if (bootMode === 'rom') {
@@ -1247,7 +1483,7 @@ export default function App() {
           e.dataTransfer.dropEffect = 'copy';
         }
       }}
-      className="flex h-screen w-screen flex-col overflow-hidden bg-[#0B0E14] text-slate-100"
+      className="flex h-dvh w-full flex-col overflow-hidden bg-[#0B0E14] text-slate-100"
     >
       {/* Top Bar: Brand — Debugger Controls — Primary Build & Run CTA */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[#232A3B] bg-[#0F131C] px-4">
@@ -1421,7 +1657,6 @@ export default function App() {
             <StepForward className="h-3.5 w-3.5" />
             {abbreviation && <span>Build and Run</span>}
           </button>
-          <PWAInstallButton showLabel={abbreviation} />
           <button
             type="button"
             onClick={() => setConverterOpen(true)}
@@ -1434,15 +1669,33 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-            aria-label={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
-            title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+            onClick={() =>
+              setTheme((prev) =>
+                prev === 'dark' ? 'light' : prev === 'light' ? 'dusk' : 'dark'
+              )
+            }
+            aria-label={
+              theme === 'dark'
+                ? 'Тёмная тема. Включить светлую тему'
+                : theme === 'light'
+                  ? 'Светлая тема. Включить сумрачную тему'
+                  : 'Сумрачная тема. Включить тёмную тему'
+            }
+            title={
+              theme === 'dark'
+                ? 'Тёмная тема'
+                : theme === 'light'
+                  ? 'Светлая тема'
+                  : 'Сумрачная тема (светлое поле кода)'
+            }
             className="flex h-8 w-8 items-center justify-center rounded-full border border-[#232A3B] bg-[#0B0E14] text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 shrink-0"
           >
             {theme === 'dark' ? (
+              <Moon className="h-4 w-4 text-sky-300" />
+            ) : theme === 'light' ? (
               <Sun className="h-4 w-4 text-amber-400" />
             ) : (
-              <Moon className="h-4 w-4" />
+              <Sunset className="h-4 w-4 text-orange-500" />
             )}
           </button>
         </div>
@@ -1483,12 +1736,18 @@ export default function App() {
                     getFilePath={(id) => filePathById.get(id) || ''}
                     errorFiles={errorFiles}
                     onCollapse={() => setProjectTreeCollapsed(true)}
+                    deletedEntries={deletedEntries}
+                    lastDeletedId={lastDeletedId}
+                    onDismissLastDeleted={() => setLastDeletedId(null)}
+                    onRestoreDeleted={handleRestoreDeleted}
+                    onPurgeDeleted={handlePurgeDeleted}
                   />
                 </div>
 
                 <div className="hidden sm:flex">
                   <ResizeHandle
                     direction="horizontal"
+                    locked={lockLayout}
                     onDoubleClick={() => setLayout((l) => ({ ...l, treeWidth: DEFAULT_LAYOUT.treeWidth }))}
                     onDragStart={(e) => {
                       const startX = e.clientX;
@@ -1577,6 +1836,7 @@ export default function App() {
                   projectSymbols={projectSymbols}
                   jumpRequest={jumpRequest}
                   onJumpToSource={jumpToSource}
+                  codeFontWeight={codeFontWeight}
                 />
               </div>
             </div>
@@ -1584,6 +1844,7 @@ export default function App() {
 
           <ResizeHandle
             direction="vertical"
+            locked={lockLayout}
             onDoubleClick={() =>
               setLayout((l) => ({ ...l, consoleHeight: DEFAULT_LAYOUT.consoleHeight }))
             }
@@ -1600,15 +1861,33 @@ export default function App() {
             }}
           />
 
-          {/* Output Console */}
-          <div style={{ height: `${layout.consoleHeight}px` }} className="shrink-0 overflow-hidden">
-            <ConsolePanel
-              logs={logs}
-              diagnostics={assembly?.diagnostics ?? []}
-              symbols={assembly?.symbols ?? {}}
-              onJumpToSource={jumpToSource}
-              onClearLogs={() => setLogs([])}
-            />
+          {/* Bottom-Left Panel (Console or Debugger when swapped) */}
+          <div
+            style={{ height: `min(${layout.consoleHeight}px, calc(100% - 140px))` }}
+            className="flex shrink-0 flex-col overflow-hidden"
+          >
+            {swapBottomPanes ? (
+              <DebuggerPanel
+                cpu={cpuSnap}
+                prevCpu={prevCpuSnap}
+                memory={machine.memory}
+                recentWrites={machine.recentWrites}
+                writeSeq={machine.writeSeq}
+                callStack={callStack}
+                entryPoint={assembly?.entryPoint ?? 0x8000}
+                onJumpToSource={jumpToSource}
+                currentInstructionText={currentPcLabel}
+                showLabels={abbreviation}
+              />
+            ) : (
+              <ConsolePanel
+                logs={logs}
+                diagnostics={assembly?.diagnostics ?? []}
+                symbols={assembly?.symbols ?? {}}
+                onJumpToSource={jumpToSource}
+                onClearLogs={() => setLogs([])}
+              />
+            )}
           </div>
         </section>
 
@@ -1617,6 +1896,7 @@ export default function App() {
           <div className={mobileMode ? 'hidden lg:flex' : 'flex'}>
             <ResizeHandle
               direction="horizontal"
+              locked={lockLayout}
               onDoubleClick={() => setLayout((l) => ({ ...l, leftPct: DEFAULT_LAYOUT.leftPct }))}
               onDragStart={(e) => {
                 const ws = workspaceRef.current;
@@ -1649,7 +1929,10 @@ export default function App() {
                 : 'flex'
           } min-w-0 flex-1 flex-col overflow-hidden bg-[#0F131C]`}
         >
-          <div style={{ height: `${layout.screenHeight}px` }} className="shrink-0 overflow-hidden">
+          <div
+            style={{ height: `min(${layout.screenHeight}px, calc(100% - 140px))` }}
+            className="shrink-0 overflow-hidden"
+          >
             <EmulatorScreen
               canvasRef={canvasRef}
               borderColorIndex={cpuSnap.border}
@@ -1669,6 +1952,7 @@ export default function App() {
 
           <ResizeHandle
             direction="vertical"
+            locked={lockLayout}
             onDoubleClick={() =>
               setLayout((l) => ({ ...l, screenHeight: DEFAULT_LAYOUT.screenHeight }))
             }
@@ -1686,18 +1970,28 @@ export default function App() {
           />
 
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <DebuggerPanel
-              cpu={cpuSnap}
-              prevCpu={prevCpuSnap}
-              memory={machine.memory}
-              recentWrites={machine.recentWrites}
-              writeSeq={machine.writeSeq}
-              callStack={callStack}
-              entryPoint={assembly?.entryPoint ?? 0x8000}
-              onJumpToSource={jumpToSource}
-              currentInstructionText={currentPcLabel}
-              showLabels={abbreviation}
-            />
+            {swapBottomPanes ? (
+              <ConsolePanel
+                logs={logs}
+                diagnostics={assembly?.diagnostics ?? []}
+                symbols={assembly?.symbols ?? {}}
+                onJumpToSource={jumpToSource}
+                onClearLogs={() => setLogs([])}
+              />
+            ) : (
+              <DebuggerPanel
+                cpu={cpuSnap}
+                prevCpu={prevCpuSnap}
+                memory={machine.memory}
+                recentWrites={machine.recentWrites}
+                writeSeq={machine.writeSeq}
+                callStack={callStack}
+                entryPoint={assembly?.entryPoint ?? 0x8000}
+                onJumpToSource={jumpToSource}
+                currentInstructionText={currentPcLabel}
+                showLabels={abbreviation}
+              />
+            )}
           </div>
         </section>
       </div>
@@ -1718,6 +2012,12 @@ export default function App() {
         onChangeMobileMode={setMobileMode}
         abbreviation={abbreviation}
         onChangeAbbreviation={setAbbreviation}
+        lockLayout={lockLayout}
+        onChangeLockLayout={setLockLayout}
+        codeFontWeight={codeFontWeight}
+        onChangeCodeFontWeight={setCodeFontWeight}
+        swapBottomPanes={swapBottomPanes}
+        onChangeSwapBottomPanes={setSwapBottomPanes}
         onOpenHelp={() => {
           setProjectModalOpen(false);
           setHelpOpen(true);

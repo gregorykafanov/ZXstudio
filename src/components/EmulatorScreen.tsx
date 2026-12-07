@@ -16,11 +16,11 @@ interface EmulatorScreenProps {
 }
 
 const STATUS_LABELS: Record<ExecutionStatus, { text: string; color: string }> = {
-  idle: { text: 'Готов к сборке', color: 'text-slate-400' },
-  running: { text: 'Выполняется', color: 'text-emerald-400' },
-  paused: { text: 'Пауза (Отладчик)', color: 'text-amber-400' },
+  idle: { text: 'Ready to build', color: 'text-slate-400' },
+  running: { text: 'Running', color: 'text-emerald-400' },
+  paused: { text: 'Paused (Debug)', color: 'text-amber-400' },
   halted: { text: 'HALT', color: 'text-sky-400' },
-  error: { text: 'Ошибка сборки', color: 'text-rose-400' },
+  error: { text: 'Build error', color: 'text-rose-400' },
 };
 
 export const EmulatorScreen: React.FC<EmulatorScreenProps> = ({

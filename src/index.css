@@ -334,6 +334,10 @@ html.light .text-cyan-300 {
   color: #0e7490;
 }
 
+html.light .text-orange-400 {
+  color: #ea580c;
+}
+
 /* Soft tinted badges & active row highlights in light mode */
 html.light .bg-sky-500\/15 {
   background-color: rgba(2, 132, 199, 0.12);
@@ -373,5 +377,131 @@ html.light .bg-violet-500\/25 {
 
 html.light .bg-rose-500\/15 {
   background-color: rgba(225, 29, 72, 0.12);
+}
+
+/* ============================================================================
+   Dusk Theme Overrides (Dark IDE chrome + Light code editor surface)
+   ============================================================================ */
+
+html.dusk .asm-editor-surface {
+  background-color: #ffffff;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer {
+  color: #0f172a;
+}
+
+html.dusk .asm-editor-surface ::selection {
+  background-color: rgba(2, 132, 199, 0.22);
+  color: #0f172a;
+}
+
+html.dusk .asm-editor-surface textarea.code-input {
+  caret-color: #0284c7;
+}
+
+html.dusk .asm-editor-surface textarea.code-input::selection {
+  color: transparent !important;
+  background-color: rgba(2, 132, 199, 0.22);
+}
+
+html.dusk .asm-editor-surface ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+}
+
+html.dusk .asm-editor-surface ::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+html.dusk .asm-editor-surface .bg-white\/\[0\.025\] {
+  background-color: rgba(15, 23, 42, 0.04);
+}
+
+html.dusk .asm-editor-surface .bg-sky-500\/15 {
+  background-color: rgba(2, 132, 199, 0.12);
+}
+
+html.dusk .asm-editor-surface .bg-rose-500\/10 {
+  background-color: rgba(225, 29, 72, 0.1);
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-slate-100 {
+  color: #0f172a;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-slate-200 {
+  color: #1e293b;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-slate-300 {
+  color: #334155;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-slate-400 {
+  color: #475569;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-slate-500 {
+  color: #64748b;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-slate-600 {
+  color: #475569;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-sky-200 {
+  color: #0369a1;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-sky-300,
+html.dusk .asm-editor-surface .code-highlight-layer .text-sky-400 {
+  color: #0284c7;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .decoration-sky-400 {
+  text-decoration-color: #0284c7;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-cyan-300 {
+  color: #0e7490;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-orange-400 {
+  color: #ea580c;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-amber-200 {
+  color: #92400e;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-amber-300,
+html.dusk .asm-editor-surface .code-highlight-layer .text-amber-400 {
+  color: #b45309;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-emerald-200 {
+  color: #047857;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-emerald-300,
+html.dusk .asm-editor-surface .code-highlight-layer .text-emerald-400 {
+  color: #059669;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-violet-200 {
+  color: #5b21b6;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-violet-300 {
+  color: #6d28d9;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-rose-200 {
+  color: #9f1239;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-rose-300,
+html.dusk .asm-editor-surface .code-highlight-layer .text-rose-400 {
+  color: #be123c;
 }
 

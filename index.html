@@ -21,9 +21,10 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <script>
       try {
-        if (localStorage.getItem('zxstudio_theme_v1') === 'light') {
+        var savedTheme = localStorage.getItem('zxstudio_theme_v1');
+        if (savedTheme === 'light' || savedTheme === 'dusk') {
           document.documentElement.classList.remove('dark');
-          document.documentElement.classList.add('light');
+          document.documentElement.classList.add(savedTheme);
         }
       } catch (e) {}
     </script>
