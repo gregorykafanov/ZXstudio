@@ -16,7 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { AsmEditor } from './components/AsmEditor';
+import { AsmEditor, AsmEditorKeypadActions } from './components/AsmEditor';
 import { ConsolePanel } from './components/ConsolePanel';
 import { DebuggerPanel } from './components/DebuggerPanel';
 import { EmulatorScreen } from './components/EmulatorScreen';
@@ -35,8 +35,10 @@ import {
   CompileDiagnostic,
   ConsoleEntry,
   CpuSnapshot,
+  DEFAULT_OPTIMIZATIONS,
   DeletedEntry,
   ExecutionStatus,
+  OptimizationSettings,
   ProjectNode,
 } from './types/ide';
 import { assembleProject } from './z80/assembler';
@@ -56,6 +58,7 @@ const STORAGE_KEY_LOCK_LAYOUT = 'zxstudio_lock_layout_v1';
 const STORAGE_KEY_CODE_FONT_WEIGHT = 'zxstudio_code_font_weight_v1';
 const STORAGE_KEY_TRASH = 'zxstudio_trash_v1';
 const STORAGE_KEY_SWAP_BOTTOM_PANES = 'zxstudio_swap_bottom_panes_v2';
+const STORAGE_KEY_OPTIMIZATIONS = 'zxstudio_optimizations_v1';
 
 interface SavedWorkspace {
   projectName: string;
@@ -272,6 +275,34 @@ export default function App() {
       return true;
     }
   });
+  const [optimizations, setOptimizations] = useState<OptimizationSettings>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_OPTIMIZATIONS);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<OptimizationSettings>;
+        return {
+          debounceSave: parsed.debounceSave === true,
+          fastEditorScroll: parsed.fastEditorScroll === true,
+          skipStaticCanvas: parsed.skipStaticCanvas === true,
+          einkLowFps: parsed.einkLowFps === true,
+          pauseWhenHidden: parsed.pauseWhenHidden === true,
+          disableBackdropBlur: parsed.disableBackdropBlur === true,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_OPTIMIZATIONS };
+  });
+  const optimizationsRef = useRef<OptimizationSettings>(optimizations);
+  optimizationsRef.current = optimizations;
+
+  const handleChangeOptimization = useCallback(
+    (key: keyof OptimizationSettings, enabled: boolean) => {
+      setOptimizations((prev) => ({ ...prev, [key]: enabled }));
+    },
+    []
+  );
 
   const [layout, setLayout] = useState<LayoutSizes>(() => {
     try {
@@ -289,6 +320,21 @@ export default function App() {
   const leftSectionRef = useRef<HTMLElement>(null);
   const rightSectionRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const editorKeypadRef = useRef<AsmEditorKeypadActions | null>(null);
+
+  const handleInsertTextToEditor = useCallback((text: string) => {
+    editorKeypadRef.current?.insertText(text);
+  }, []);
+
+  const handleCopyFromEditor = useCallback(async () => {
+    if (!editorKeypadRef.current) return false;
+    return editorKeypadRef.current.copySelection();
+  }, []);
+
+  const handlePasteToEditor = useCallback(async () => {
+    if (!editorKeypadRef.current) return 'empty' as const;
+    return editorKeypadRef.current.pasteAtCursor();
+  }, []);
 
   useEffect(() => {
     try {
@@ -369,6 +415,15 @@ export default function App() {
       // ignore
     }
   }, [swapBottomPanes]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('no-blur', optimizations.disableBackdropBlur);
+    try {
+      localStorage.setItem(STORAGE_KEY_OPTIMIZATIONS, JSON.stringify(optimizations));
+    } catch {
+      // ignore
+    }
+  }, [optimizations]);
 
   const startDrag = useCallback(
     (
@@ -467,7 +522,13 @@ export default function App() {
     selectedTemplateId,
   };
 
+  const saveTimerRef = useRef<number | null>(null);
+
   const flushWorkspace = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     try {
       const snap = workspaceSnapshotRef.current;
       localStorage.setItem(STORAGE_KEY_WORKSPACE, JSON.stringify(snap));
@@ -479,8 +540,32 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (optimizations.debounceSave) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        flushWorkspace();
+      }, 1000);
+      return () => {
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+      };
+    }
     flushWorkspace();
-  }, [projectName, nodes, breakpoints, activeFileId, openTabIds, selectedTemplateId, flushWorkspace]);
+  }, [
+    projectName,
+    nodes,
+    breakpoints,
+    activeFileId,
+    openTabIds,
+    selectedTemplateId,
+    optimizations.debounceSave,
+    flushWorkspace,
+  ]);
 
   useEffect(() => {
     try {
@@ -500,11 +585,18 @@ export default function App() {
 
   useEffect(() => {
     const onUnload = () => flushWorkspace();
+    const onVisibility = () => {
+      if (document.hidden && saveTimerRef.current !== null) {
+        flushWorkspace();
+      }
+    };
     window.addEventListener('beforeunload', onUnload);
     window.addEventListener('pagehide', onUnload);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('beforeunload', onUnload);
       window.removeEventListener('pagehide', onUnload);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [flushWorkspace]);
 
@@ -584,6 +676,18 @@ export default function App() {
 
   const allFilePaths = useMemo(() => Array.from(filePathById.values()), [filePathById]);
 
+  const [symbolScanNodes, setSymbolScanNodes] = useState<ProjectNode[]>(nodes);
+  useEffect(() => {
+    if (!optimizations.fastEditorScroll) {
+      setSymbolScanNodes(nodes);
+      return;
+    }
+    const t = window.setTimeout(() => {
+      setSymbolScanNodes(nodes);
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [nodes, optimizations.fastEditorScroll]);
+
   // Live symbol scanner for autocomplete & Cmd+Click go-to-definition across all project files
   const projectSymbols = useMemo(() => {
     const list: {
@@ -593,7 +697,7 @@ export default function App() {
       line: number;
       scope?: string;
     }[] = [];
-    for (const n of nodes) {
+    for (const n of symbolScanNodes) {
       if (n.type !== 'file' || !n.content || /\.(txt|md)(?:$|\.)/i.test(n.name)) continue;
       const fp = filePathById.get(n.id) || n.name;
       const lines = n.content.split(/\r?\n/);
@@ -627,7 +731,7 @@ export default function App() {
       }
     }
     return list;
-  }, [nodes, filePathById]);
+  }, [symbolScanNodes, filePathById]);
 
   // Recompute breakpoint addresses whenever breakpoints or assembly change
   useEffect(() => {
@@ -661,18 +765,32 @@ export default function App() {
     []
   );
 
-  const renderCanvas = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    if (!imageDataRef.current) {
-      imageDataRef.current = ctx.createImageData(256, 192);
+  const renderCanvas = useCallback(
+    (force = false) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      if (!force && optimizationsRef.current.skipStaticCanvas) {
+        if (canvas.clientWidth === 0 || canvas.clientHeight === 0) {
+          return;
+        }
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      if (!imageDataRef.current) {
+        imageDataRef.current = ctx.createImageData(256, 192);
+      }
+      const flashInvert = Math.floor(flashCounterRef.current / 16) % 2 === 1;
+      machine.renderScreen(imageDataRef.current, flashInvert);
+      ctx.putImageData(imageDataRef.current, 0, 0);
+    },
+    [machine]
+  );
+
+  useEffect(() => {
+    if (!rightPaneCollapsed || (mobileMode && mobilePane === 'emulator')) {
+      renderCanvas(true);
     }
-    const flashInvert = Math.floor(flashCounterRef.current / 16) % 2 === 1;
-    machine.renderScreen(imageDataRef.current, flashInvert);
-    ctx.putImageData(imageDataRef.current, 0, 0);
-  }, [machine]);
+  }, [rightPaneCollapsed, mobileMode, mobilePane, renderCanvas]);
 
   const syncUiFromMachine = useCallback(
     (capturePrev = true) => {
@@ -682,7 +800,7 @@ export default function App() {
       });
       setCallStack([...machine.callStack]);
       setMemTick((t) => t + 1);
-      renderCanvas();
+      renderCanvas(true);
     },
     [machine, renderCanvas]
   );
@@ -724,6 +842,7 @@ export default function App() {
 
   // Build and Run
   const handleBuildAndRun = useCallback(() => {
+    flushWorkspace();
     const res = compileCurrentProject();
     if (!res.success) {
       setStatus('error');
@@ -765,7 +884,7 @@ export default function App() {
     setPrevCpuSnap(null);
     setStatus('running');
     syncUiFromMachine(false);
-  }, [compileCurrentProject, machine, breakpoints, bootMode, appendLog, jumpToSource, syncUiFromMachine]);
+  }, [flushWorkspace, compileCurrentProject, machine, breakpoints, bootMode, appendLog, jumpToSource, syncUiFromMachine]);
 
   // Pause
   const handlePause = useCallback(() => {
@@ -941,29 +1060,52 @@ export default function App() {
     }
   }, [ensureReadyForDebug, machine, handleStepInto, syncUiFromMachine, jumpToSource, appendLog]);
 
-  // Main 50Hz emulation loop when running
+  // Pause emulator automatically when browser tab is hidden (optional optimization)
+  useEffect(() => {
+    if (!optimizations.pauseWhenHidden) return;
+    const onVisibilityChange = () => {
+      if (document.hidden && statusRef.current === 'running') {
+        handlePause();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [optimizations.pauseWhenHidden, handlePause]);
+
+  // Main 50Hz emulation loop (or ~15 FPS E-Ink mode) when running
   useEffect(() => {
     if (status !== 'running') return;
     let rafId = 0;
+    let timerId = 0;
+    let cancelled = false;
+    const lowFps = optimizations.einkLowFps;
 
     const tick = () => {
-      if (statusRef.current !== 'running') return;
+      if (cancelled || statusRef.current !== 'running') return;
 
-      let frameCycles = 0;
+      const framesPerTick = lowFps ? 3 : 1;
+      let framesExecuted = 0;
       let hitBreakpoint = false;
 
-      while (frameCycles < TSTATES_PER_FRAME) {
-        if (bpAddrSetRef.current.has(machine.cpu.pc)) {
-          hitBreakpoint = true;
-          break;
+      for (let f = 0; f < framesPerTick; f++) {
+        let frameCycles = 0;
+        while (frameCycles < TSTATES_PER_FRAME) {
+          if (bpAddrSetRef.current.has(machine.cpu.pc)) {
+            hitBreakpoint = true;
+            break;
+          }
+          if (machine.cpu.halted) {
+            // Fast-forward remaining frame cycles when halted
+            frameCycles = TSTATES_PER_FRAME;
+            machine.cpu.tStates += 4;
+            break;
+          }
+          frameCycles += machine.cpu.step();
         }
-        if (machine.cpu.halted) {
-          // Fast-forward remaining frame cycles when halted
-          frameCycles = TSTATES_PER_FRAME;
-          machine.cpu.tStates += 4;
-          break;
-        }
-        frameCycles += machine.cpu.step();
+        if (hitBreakpoint) break;
+        // 50Hz maskable frame interrupt
+        machine.cpu.interrupt();
+        framesExecuted += 1;
       }
 
       if (hitBreakpoint) {
@@ -980,12 +1122,16 @@ export default function App() {
         return;
       }
 
-      // 50Hz maskable frame interrupt
-      machine.cpu.interrupt();
-      flashCounterRef.current += 1;
-      renderCanvas();
+      const prevFlashInvert = Math.floor(flashCounterRef.current / 16) % 2 === 1;
+      flashCounterRef.current += framesExecuted;
+      const nextFlashInvert = Math.floor(flashCounterRef.current / 16) % 2 === 1;
+      const flashFlipped = machine.screenHasFlash && prevFlashInvert !== nextFlashInvert;
 
-      // Update React debugger panels smoothly (~17 times/sec)
+      if (!optimizationsRef.current.skipStaticCanvas || machine.screenDirty || flashFlipped) {
+        renderCanvas(false);
+      }
+
+      // Update React debugger panels smoothly (~17 Hz normal, ~5 Hz in E-Ink mode)
       uiSyncCounterRef.current += 1;
       if (uiSyncCounterRef.current % 3 === 0) {
         setCpuSnap(machine.snapshot());
@@ -993,12 +1139,33 @@ export default function App() {
         setMemTick((t) => t + 1);
       }
 
-      rafId = requestAnimationFrame(tick);
+      if (lowFps) {
+        timerId = window.setTimeout(tick, 66);
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
     };
 
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [status, machine, renderCanvas, syncUiFromMachine, jumpToSource, appendLog]);
+    if (lowFps) {
+      timerId = window.setTimeout(tick, 66);
+    } else {
+      rafId = requestAnimationFrame(tick);
+    }
+
+    return () => {
+      cancelled = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
+    };
+  }, [
+    status,
+    optimizations.einkLowFps,
+    machine,
+    renderCanvas,
+    syncUiFromMachine,
+    jumpToSource,
+    appendLog,
+  ]);
 
   // Global keyboard shortcuts (F5, F9/Ctrl+Enter, F10, F11, Shift+F11)
   useEffect(() => {
@@ -1255,6 +1422,7 @@ export default function App() {
   );
 
   const handleSaveProjectToPc = async () => {
+    flushWorkspace();
     const fileName = getProjectFileName(projectName);
     const payload = JSON.stringify(
       {
@@ -1837,6 +2005,8 @@ export default function App() {
                   jumpRequest={jumpRequest}
                   onJumpToSource={jumpToSource}
                   codeFontWeight={codeFontWeight}
+                  fastScroll={optimizations.fastEditorScroll}
+                  keypadActionsRef={editorKeypadRef}
                 />
               </div>
             </div>
@@ -1886,6 +2056,9 @@ export default function App() {
                 symbols={assembly?.symbols ?? {}}
                 onJumpToSource={jumpToSource}
                 onClearLogs={() => setLogs([])}
+                onInsertText={handleInsertTextToEditor}
+                onCopySelection={handleCopyFromEditor}
+                onPasteAtCursor={handlePasteToEditor}
               />
             )}
           </div>
@@ -1977,6 +2150,9 @@ export default function App() {
                 symbols={assembly?.symbols ?? {}}
                 onJumpToSource={jumpToSource}
                 onClearLogs={() => setLogs([])}
+                onInsertText={handleInsertTextToEditor}
+                onCopySelection={handleCopyFromEditor}
+                onPasteAtCursor={handlePasteToEditor}
               />
             ) : (
               <DebuggerPanel
@@ -2018,6 +2194,8 @@ export default function App() {
         onChangeCodeFontWeight={setCodeFontWeight}
         swapBottomPanes={swapBottomPanes}
         onChangeSwapBottomPanes={setSwapBottomPanes}
+        optimizations={optimizations}
+        onChangeOptimization={handleChangeOptimization}
         onOpenHelp={() => {
           setProjectModalOpen(false);
           setHelpOpen(true);

@@ -505,3 +505,9 @@ html.dusk .asm-editor-surface .code-highlight-layer .text-rose-400 {
   color: #be123c;
 }
 
+/* Optional E-Ink / Performance override: disable modal backdrop blur */
+html.no-blur .backdrop-blur-\[2px\] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+

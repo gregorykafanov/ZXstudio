@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
-import { Download, HelpCircle, Settings, Upload, X } from 'lucide-react';
+import { Download, HelpCircle, Settings, Upload, X, Zap } from 'lucide-react';
 import { PROJECT_TEMPLATES } from '../fs/defaultProject';
-import { BootMode } from '../types/ide';
+import { BootMode, OptimizationSettings } from '../types/ide';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProjectModalProps {
@@ -26,8 +26,47 @@ interface ProjectModalProps {
   onChangeCodeFontWeight: (weight: number) => void;
   swapBottomPanes: boolean;
   onChangeSwapBottomPanes: (swapped: boolean) => void;
+  optimizations: OptimizationSettings;
+  onChangeOptimization: (key: keyof OptimizationSettings, enabled: boolean) => void;
   onOpenHelp: () => void;
 }
+
+const OPTIMIZATION_ITEMS: {
+  key: keyof OptimizationSettings;
+  title: string;
+  description: string;
+}[] = [
+  {
+    key: 'debounceSave',
+    title: 'Отложенное автосохранение',
+    description: 'Записывать изменения в память спустя ~1 сек после паузы в печати (при сборке и Ctrl+S — сразу)',
+  },
+  {
+    key: 'fastEditorScroll',
+    title: 'Оптимизация редактора и скролла',
+    description: 'Кэшировать подсветку строк и обновлять скролл без лишних перерисовок интерфейса',
+  },
+  {
+    key: 'skipStaticCanvas',
+    title: 'Пропуск статичных кадров экрана',
+    description: 'Не перерисовывать экран Spectrum, если видеопамять не менялась или панель скрыта',
+  },
+  {
+    key: 'einkLowFps',
+    title: 'E-Ink режим эмулятора (~15 FPS)',
+    description: 'Обновлять экран и отладчик реже (~15 кадров/с) для экономии батареи и снижения мерцания',
+  },
+  {
+    key: 'pauseWhenHidden',
+    title: 'Пауза при сворачивании вкладки',
+    description: 'Автоматически ставить эмулятор на паузу, когда окно скрыто или свернуто',
+  },
+  {
+    key: 'disableBackdropBlur',
+    title: 'Отключить размытие окон',
+    description: 'Убирает эффект blur за всплывающими окнами (снижает нагрузку на GPU на E-Ink)',
+  },
+];
 
 export const ProjectModal: React.FC<ProjectModalProps> = ({
   isOpen,
@@ -51,6 +90,8 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
   onChangeCodeFontWeight,
   swapBottomPanes,
   onChangeSwapBottomPanes,
+  optimizations,
+  onChangeOptimization,
   onOpenHelp,
 }) => {
   useEffect(() => {
@@ -274,6 +315,44 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               </span>
             </span>
           </label>
+
+          {/* Optimization Settings Block */}
+          <div className="space-y-2 rounded-md border border-[#232A3B] bg-[#0B0E14] p-3">
+            <div className="flex items-center justify-between gap-2 pb-1">
+              <div className="flex items-center gap-1.5">
+                <Zap className="h-3.5 w-3.5 text-amber-400" />
+                <span className="text-xs font-semibold text-slate-200">Оптимизация</span>
+              </div>
+              <span className="text-[11px] text-slate-500">экономия батареи и CPU</span>
+            </div>
+
+            <div className="space-y-2">
+              {OPTIMIZATION_ITEMS.map((item) => {
+                const inputId = `zxstudio-opt-${item.key}`;
+                return (
+                  <label
+                    key={item.key}
+                    htmlFor={inputId}
+                    className="flex cursor-pointer items-start gap-2.5 rounded border border-transparent px-1.5 py-1 transition-colors hover:border-[#232A3B] hover:bg-white/[0.02]"
+                  >
+                    <input
+                      id={inputId}
+                      type="checkbox"
+                      checked={optimizations[item.key]}
+                      onChange={(e) => onChangeOptimization(item.key, e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-sky-500"
+                    />
+                    <span className="flex flex-col gap-0.5">
+                      <span className="text-xs font-medium text-slate-200">{item.title}</span>
+                      <span className="text-[11px] leading-snug text-slate-400">
+                        {item.description}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Install PWA */}
           <PWAInstallButton variant="modal" />

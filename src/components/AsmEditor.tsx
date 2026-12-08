@@ -38,7 +38,17 @@ interface AsmEditorProps {
   jumpRequest?: { filePath: string; line: number; seq: number } | null;
   onJumpToSource?: (filePath: string, line: number) => void;
   codeFontWeight?: number;
+  fastScroll?: boolean;
+  keypadActionsRef?: React.MutableRefObject<AsmEditorKeypadActions | null>;
 }
+
+export interface AsmEditorKeypadActions {
+  insertText: (text: string) => void;
+  copySelection: () => Promise<boolean>;
+  pasteAtCursor: () => Promise<'ok' | 'empty' | 'denied'>;
+}
+
+let lastCopiedFallback = '';
 
 const STORAGE_KEY_FONT_SIZE = 'zxstudio_editor_font_size_v1';
 const DEFAULT_FONT_SIZE = 14;
@@ -62,6 +72,14 @@ const REGISTER_SET = new Set([
 ]);
 const TOKEN_START_RE = /[;"'$#%0-9A-Za-z_.(),+\-*/&|^~:=<>]/;
 
+function getEnterAutoIndent(beforeCursorOnLine: string, isPlainText: boolean): string {
+  const indent = /^[ \t]*/.exec(beforeCursorOnLine)?.[0] ?? '';
+  if (!isPlainText && /^[ \t]*[A-Za-z_.][A-Za-z0-9_.]*:\s*(?:;.*)?$/.test(beforeCursorOnLine)) {
+    return indent + '    ';
+  }
+  return indent;
+}
+
 function renderHighlightedLine(line: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   let i = 0;
@@ -73,7 +91,7 @@ function renderHighlightedLine(line: string): React.ReactNode[] {
     // Comment
     if (ch === ';') {
       nodes.push(
-        <span key={key++} className="text-slate-500">
+        <span key={key++} className="italic text-slate-500">
           {line.slice(i)}
         </span>
       );
@@ -193,12 +211,20 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   jumpRequest,
   onJumpToSource,
   codeFontWeight = 400,
+  fastScroll = false,
+  keypadActionsRef,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
+  const gutterContentRef = useRef<HTMLDivElement>(null);
+  const rowBgContentRef = useRef<HTMLDivElement>(null);
+  const highlightContentRef = useRef<HTMLDivElement>(null);
   const editorSurfaceRef = useRef<HTMLDivElement>(null);
   const charMeasureRef = useRef<HTMLSpanElement>(null);
+  const scrollPosRef = useRef<{ top: number; left: number }>({ top: 0, left: 0 });
+  const lastSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const lineCacheRef = useRef<Map<string, React.ReactNode[]>>(new Map());
 
   const [fontSize, setFontSize] = useState<number>(() => {
     try {
@@ -275,6 +301,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   useEffect(() => {
     setAcOpen(false);
     setHoverLink(null);
+    lastSelectionRef.current = { start: 0, end: 0 };
   }, [filePath]);
 
   const bpLines = useMemo(() => {
@@ -295,17 +322,71 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     return map;
   }, [diagnostics, filePath]);
 
+  const applyScrollTransforms = useCallback((top: number, left: number) => {
+    if (gutterContentRef.current) {
+      gutterContentRef.current.style.transform = `translate3d(0, ${-top}px, 0)`;
+    }
+    if (rowBgContentRef.current) {
+      rowBgContentRef.current.style.transform = `translate3d(0, ${-top}px, 0)`;
+    }
+    if (highlightContentRef.current) {
+      highlightContentRef.current.style.transform = `translate3d(${-left}px, ${-top}px, 0)`;
+    }
+  }, []);
+
   // Sync scroll across gutter, highlight layer, and textarea via exact transform offsets
   const handleScroll = useCallback(() => {
     const ta = textareaRef.current;
     if (!ta) return;
-    setScrollTop(ta.scrollTop);
-    setScrollLeft(ta.scrollLeft);
-  }, []);
+    const top = ta.scrollTop;
+    const left = ta.scrollLeft;
+    scrollPosRef.current = { top, left };
+    if (fastScroll) {
+      applyScrollTransforms(top, left);
+    } else {
+      setScrollTop(top);
+      setScrollLeft(left);
+    }
+  }, [fastScroll, applyScrollTransforms]);
 
   useEffect(() => {
+    if (!fastScroll) {
+      setScrollTop(scrollPosRef.current.top);
+      setScrollLeft(scrollPosRef.current.left);
+    }
     handleScroll();
-  }, [filePath, fontSize, content, handleScroll]);
+  }, [fastScroll, filePath, fontSize, content, handleScroll]);
+
+  const memoizedRenderedLines = useMemo(() => {
+    if (!fastScroll) return null;
+    const cache = lineCacheRef.current;
+    if (cache.size > 3000) cache.clear();
+    return lines.map((line, idx) => {
+      if (isPlainTextFile) {
+        return (
+          <div
+            key={idx}
+            style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
+          >
+            <span className="text-slate-100">{line.length > 0 ? line : ' '}</span>
+          </div>
+        );
+      }
+      let cached = cache.get(line);
+      if (!cached) {
+        cached = renderHighlightedLine(line);
+        cache.set(line, cached);
+      }
+      return (
+        <div
+          key={idx}
+          style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
+        >
+          {cached}
+        </div>
+      );
+    });
+  }, [fastScroll, lines, isPlainTextFile, lineHeight]);
 
   // Scroll active debug line or jump request into view
   useEffect(() => {
@@ -471,13 +552,163 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     return null;
   };
 
-  const updateCursorMeta = (ta: HTMLTextAreaElement) => {
-    const pos = ta.selectionStart;
+  const updateCursorMeta = useCallback((ta: HTMLTextAreaElement) => {
+    const pos = ta.selectionStart ?? 0;
+    const end = ta.selectionEnd ?? pos;
+    lastSelectionRef.current = { start: pos, end };
     const before = ta.value.slice(0, pos);
     const split = before.split('\n');
     setCursorLine(split.length);
     setCursorCol(split[split.length - 1].length + 1);
-  };
+  }, []);
+
+  const insertTextAtCursor = useCallback(
+    (rawText: string) => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const wasFocused = document.activeElement === ta;
+      const value = ta.value;
+      const rawStart = wasFocused ? (ta.selectionStart ?? 0) : lastSelectionRef.current.start;
+      const rawEnd = wasFocused ? (ta.selectionEnd ?? rawStart) : lastSelectionRef.current.end;
+      const start = Math.max(0, Math.min(value.length, rawStart));
+      const end = Math.max(start, Math.min(value.length, rawEnd));
+      const text = rawText === '\t' ? '    ' : rawText;
+      const nextVal = value.slice(0, start) + text + value.slice(end);
+      const nextCaret = start + text.length;
+
+      lastSelectionRef.current = { start: nextCaret, end: nextCaret };
+      onChange(nextVal);
+      setAcOpen(false);
+
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        if (wasFocused) {
+          el.focus({ preventScroll: true });
+        }
+        el.setSelectionRange(nextCaret, nextCaret);
+        updateCursorMeta(el);
+        handleScroll();
+      });
+    },
+    [onChange, updateCursorMeta, handleScroll]
+  );
+
+  const copySelection = useCallback(async (): Promise<boolean> => {
+    const ta = textareaRef.current;
+    if (!ta) return false;
+    const wasFocused = document.activeElement === ta;
+    const rawStart = wasFocused ? (ta.selectionStart ?? 0) : lastSelectionRef.current.start;
+    const rawEnd = wasFocused ? (ta.selectionEnd ?? rawStart) : lastSelectionRef.current.end;
+    const start = Math.max(0, Math.min(ta.value.length, Math.min(rawStart, rawEnd)));
+    const end = Math.max(start, Math.min(ta.value.length, Math.max(rawStart, rawEnd)));
+    if (start === end) return false;
+
+    const selected = ta.value.slice(start, end);
+    lastCopiedFallback = selected;
+
+    let ok = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(selected);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+
+    if (!ok) {
+      try {
+        const tmp = document.createElement('textarea');
+        tmp.value = selected;
+        tmp.setAttribute('readonly', '');
+        tmp.style.position = 'fixed';
+        tmp.style.left = '-9999px';
+        tmp.style.top = '0';
+        document.body.appendChild(tmp);
+        tmp.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(tmp);
+      } catch {
+        ok = false;
+      } finally {
+        if (wasFocused && textareaRef.current) {
+          textareaRef.current.focus({ preventScroll: true });
+          textareaRef.current.setSelectionRange(start, end);
+        }
+      }
+    }
+
+    return ok || selected.length > 0;
+  }, []);
+
+  const pasteAtCursor = useCallback(async (): Promise<'ok' | 'empty' | 'denied'> => {
+    const ta = textareaRef.current;
+    if (!ta) return 'empty';
+    const wasFocused = document.activeElement === ta;
+    const rawStart = wasFocused ? (ta.selectionStart ?? 0) : lastSelectionRef.current.start;
+    const rawEnd = wasFocused ? (ta.selectionEnd ?? rawStart) : lastSelectionRef.current.end;
+    const start = Math.max(0, Math.min(ta.value.length, Math.min(rawStart, rawEnd)));
+    const end = Math.max(start, Math.min(ta.value.length, Math.max(rawStart, rawEnd)));
+
+    let pasted: string | null = null;
+    let denied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        pasted = await navigator.clipboard.readText();
+      } else {
+        denied = true;
+      }
+    } catch {
+      denied = true;
+    }
+
+    if ((pasted === null || pasted === '') && denied && lastCopiedFallback) {
+      pasted = lastCopiedFallback;
+    }
+
+    if (pasted === null) {
+      return denied ? 'denied' : 'empty';
+    }
+    if (pasted.length === 0) {
+      return 'empty';
+    }
+
+    const latestValue = textareaRef.current ? textareaRef.current.value : ta.value;
+    const safeStart = Math.max(0, Math.min(latestValue.length, start));
+    const safeEnd = Math.max(safeStart, Math.min(latestValue.length, end));
+    const nextVal = latestValue.slice(0, safeStart) + pasted + latestValue.slice(safeEnd);
+    const nextCaret = safeStart + pasted.length;
+
+    lastSelectionRef.current = { start: nextCaret, end: nextCaret };
+    onChange(nextVal);
+    setAcOpen(false);
+
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      if (wasFocused) {
+        el.focus({ preventScroll: true });
+      }
+      el.setSelectionRange(nextCaret, nextCaret);
+      updateCursorMeta(el);
+      handleScroll();
+    });
+
+    return 'ok';
+  }, [onChange, updateCursorMeta, handleScroll]);
+
+  useEffect(() => {
+    if (!keypadActionsRef) return;
+    keypadActionsRef.current = {
+      insertText: insertTextAtCursor,
+      copySelection,
+      pasteAtCursor,
+    };
+    return () => {
+      keypadActionsRef.current = null;
+    };
+  }, [keypadActionsRef, insertTextAtCursor, copySelection, pasteAtCursor]);
 
   const triggerAutocomplete = (ta: HTMLTextAreaElement, force = false) => {
     if (isPlainTextFile) {
@@ -742,7 +973,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
       }
     }
 
-    // Preserve leading indentation on Enter
+    // Preserve leading indentation on Enter, and indent after labels (label:, label.:, .local:)
     if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       const value = ta.value;
@@ -750,7 +981,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
       const end = ta.selectionEnd;
       const lineStart = value.lastIndexOf('\n', start - 1) + 1;
       const beforeCursorOnLine = value.slice(lineStart, start);
-      const indent = /^[ \t]*/.exec(beforeCursorOnLine)?.[0] ?? '';
+      const indent = getEnterAutoIndent(beforeCursorOnLine, isPlainTextFile);
       const insertion = '\n' + indent;
       const nextVal = value.slice(0, start) + insertion + value.slice(end);
       const nextCaret = start + insertion.length;
@@ -810,8 +1041,11 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
           className="relative shrink-0 overflow-hidden border-r border-[#232A3B] bg-[#0F131C] select-none"
         >
           <div
+            ref={gutterContentRef}
             className="py-3"
-            style={{ transform: `translate3d(0, ${-scrollTop}px, 0)` }}
+            style={{
+              transform: `translate3d(0, ${-(fastScroll ? scrollPosRef.current.top : scrollTop)}px, 0)`,
+            }}
           >
             {lines.map((_, idx) => {
               const lineNum = idx + 1;
@@ -866,8 +1100,11 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
             className="pointer-events-none absolute inset-0 overflow-hidden"
           >
             <div
+              ref={rowBgContentRef}
               className="py-3"
-              style={{ transform: `translate3d(0, ${-scrollTop}px, 0)` }}
+              style={{
+                transform: `translate3d(0, ${-(fastScroll ? scrollPosRef.current.top : scrollTop)}px, 0)`,
+              }}
             >
               {lines.map((_, idx) => {
                 const lineNum = idx + 1;
@@ -911,6 +1148,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
             className="pointer-events-none absolute inset-0 overflow-hidden"
           >
             <div
+              ref={highlightContentRef}
               className="code-highlight-layer whitespace-pre"
               style={{
                 padding: '12px',
@@ -918,46 +1156,68 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                 lineHeight: `${lineHeight}px`,
                 fontWeight: codeFontWeight,
                 tabSize: 4,
-                transform: `translate3d(${-scrollLeft}px, ${-scrollTop}px, 0)`,
+                transform: `translate3d(${-(fastScroll ? scrollPosRef.current.left : scrollLeft)}px, ${-(fastScroll ? scrollPosRef.current.top : scrollTop)}px, 0)`,
               }}
             >
-              {lines.map((line, idx) => {
-                if (isPlainTextFile) {
-                  return (
-                    <div
-                      key={idx}
-                      style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
-                    >
-                      <span className="text-slate-100">{line.length > 0 ? line : ' '}</span>
-                    </div>
-                  );
-                }
-                if (hoverLink && hoverLink.lineIdx === idx) {
-                  const before = line.slice(0, hoverLink.startCol);
-                  const mid = line.slice(hoverLink.startCol, hoverLink.endCol);
-                  const after = line.slice(hoverLink.endCol);
-                  return (
-                    <div
-                      key={idx}
-                      style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
-                    >
-                      {before && renderHighlightedLine(before)}
-                      <span className="underline decoration-sky-400 decoration-2 underline-offset-2 text-sky-300">
-                        {mid}
-                      </span>
-                      {after && renderHighlightedLine(after)}
-                    </div>
-                  );
-                }
-                return (
-                  <div
-                    key={idx}
-                    style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
-                  >
-                    {renderHighlightedLine(line)}
-                  </div>
-                );
-              })}
+              {fastScroll && memoizedRenderedLines
+                ? hoverLink
+                  ? memoizedRenderedLines.map((rendered, idx) => {
+                      if (idx !== hoverLink.lineIdx) return rendered;
+                      const line = lines[idx] ?? '';
+                      const before = line.slice(0, hoverLink.startCol);
+                      const mid = line.slice(hoverLink.startCol, hoverLink.endCol);
+                      const after = line.slice(hoverLink.endCol);
+                      return (
+                        <div
+                          key={idx}
+                          style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
+                        >
+                          {before && renderHighlightedLine(before)}
+                          <span className="underline decoration-sky-400 decoration-2 underline-offset-2 text-sky-300">
+                            {mid}
+                          </span>
+                          {after && renderHighlightedLine(after)}
+                        </div>
+                      );
+                    })
+                  : memoizedRenderedLines
+                : lines.map((line, idx) => {
+                    if (isPlainTextFile) {
+                      return (
+                        <div
+                          key={idx}
+                          style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
+                        >
+                          <span className="text-slate-100">{line.length > 0 ? line : ' '}</span>
+                        </div>
+                      );
+                    }
+                    if (hoverLink && hoverLink.lineIdx === idx) {
+                      const before = line.slice(0, hoverLink.startCol);
+                      const mid = line.slice(hoverLink.startCol, hoverLink.endCol);
+                      const after = line.slice(hoverLink.endCol);
+                      return (
+                        <div
+                          key={idx}
+                          style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
+                        >
+                          {before && renderHighlightedLine(before)}
+                          <span className="underline decoration-sky-400 decoration-2 underline-offset-2 text-sky-300">
+                            {mid}
+                          </span>
+                          {after && renderHighlightedLine(after)}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div
+                        key={idx}
+                        style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
+                      >
+                        {renderHighlightedLine(line)}
+                      </div>
+                    );
+                  })}
             </div>
           </div>
 
@@ -966,9 +1226,47 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
             ref={textareaRef}
             value={content}
             onChange={(e) => {
-              onChange(e.target.value);
-              updateCursorMeta(e.target);
-              triggerAutocomplete(e.target, false);
+              const nativeEv = e.nativeEvent as InputEvent | undefined;
+              const inputType = nativeEv?.inputType;
+              const ta = e.target;
+              let nextValue = ta.value;
+              const pos = ta.selectionStart ?? nextValue.length;
+
+              // Android/IME soft-keyboard Enter fallback when keydown returns Unidentified
+              if (
+                inputType !== 'insertFromPaste' &&
+                nextValue.length === content.length + 1 &&
+                pos > 0 &&
+                nextValue[pos - 1] === '\n' &&
+                nextValue === content.slice(0, pos - 1) + '\n' + content.slice(pos - 1)
+              ) {
+                const prevLineStart = nextValue.lastIndexOf('\n', pos - 2) + 1;
+                const prevLine = nextValue.slice(prevLineStart, pos - 1);
+                const autoIndent = getEnterAutoIndent(prevLine, isPlainTextFile);
+                if (autoIndent.length > 0) {
+                  nextValue = nextValue.slice(0, pos) + autoIndent + nextValue.slice(pos);
+                  const nextCaret = pos + autoIndent.length;
+                  lastSelectionRef.current = { start: nextCaret, end: nextCaret };
+                  onChange(nextValue);
+                  requestAnimationFrame(() => {
+                    const el = textareaRef.current;
+                    if (!el) return;
+                    el.setSelectionRange(nextCaret, nextCaret);
+                    const newLineIdx = el.value.slice(0, nextCaret).split('\n').length - 1;
+                    const lineBottom = 12 + (newLineIdx + 1) * lineHeight + 12;
+                    if (lineBottom > el.scrollTop + el.clientHeight) {
+                      el.scrollTop = lineBottom - el.clientHeight;
+                    }
+                    updateCursorMeta(el);
+                    handleScroll();
+                  });
+                  return;
+                }
+              }
+
+              onChange(nextValue);
+              updateCursorMeta(ta);
+              triggerAutocomplete(ta, false);
               handleScroll();
             }}
             onMouseMove={(e) => {
@@ -995,6 +1293,9 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
               updateCursorMeta(e.currentTarget);
               handleScroll();
               setAcOpen(false);
+            }}
+            onSelect={(e) => {
+              updateCursorMeta(e.currentTarget);
             }}
             onKeyUp={(e) => {
               updateCursorMeta(e.currentTarget);

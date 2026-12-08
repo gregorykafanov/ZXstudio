@@ -110,3 +110,21 @@ export interface CpuSnapshot {
 export type ExecutionStatus = 'idle' | 'running' | 'paused' | 'halted' | 'error';
 
 export type BootMode = 'rom' | 'fast';
+
+export interface OptimizationSettings {
+  debounceSave: boolean;
+  fastEditorScroll: boolean;
+  skipStaticCanvas: boolean;
+  einkLowFps: boolean;
+  pauseWhenHidden: boolean;
+  disableBackdropBlur: boolean;
+}
+
+export const DEFAULT_OPTIMIZATIONS: OptimizationSettings = {
+  debounceSave: false,
+  fastEditorScroll: false,
+  skipStaticCanvas: false,
+  einkLowFps: false,
+  pauseWhenHidden: false,
+  disableBackdropBlur: false,
+};

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 
@@ -158,13 +158,32 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
 export const OfflineIndicator: React.FC = () => {
   const isOnline = useOnlineStatus();
+  const [visible, setVisible] = useState(!isOnline);
 
-  if (isOnline) return null;
+  useEffect(() => {
+    if (isOnline) {
+      setVisible(false);
+      return;
+    }
+    setVisible(true);
+    const timer = window.setTimeout(() => {
+      setVisible(false);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [isOnline]);
+
+  if (isOnline || !visible) return null;
 
   return (
-    <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-md border border-amber-500/40 bg-[#121620] px-3 py-1.5 text-xs font-medium text-amber-300 shadow-lg">
+    <button
+      type="button"
+      onClick={() => setVisible(false)}
+      title="Нажмите, чтобы скрыть"
+      aria-label="Офлайн-режим — используется кэшированная версия. Нажмите, чтобы скрыть"
+      className="fixed bottom-4 left-4 z-50 flex cursor-pointer items-center gap-2 rounded-md border border-amber-500/40 bg-[#121620] px-3 py-1.5 text-xs font-medium text-amber-300 shadow-lg transition-opacity hover:opacity-90"
+    >
       <WifiOff className="h-3.5 w-3.5 shrink-0" />
       <span>Офлайн-режим — используется кэшированная версия</span>
-    </div>
+    </button>
   );
 };

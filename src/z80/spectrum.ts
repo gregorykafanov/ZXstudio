@@ -47,6 +47,10 @@ export class SpectrumMachine implements MemoryBus {
   writeSeq = 1;
   recentWrites = new Map<number, number>();
 
+  // Dirty-screen tracking for optional canvas redraw skipping
+  screenDirty = true;
+  screenHasFlash = false;
+
   // Optional audio beeper callback
   private audioCtx: AudioContext | null = null;
   private audioMuted = true;
@@ -101,6 +105,7 @@ export class SpectrumMachine implements MemoryBus {
     this.callStack = [];
     this.recentWrites.clear();
     this.writeSeq = 1;
+    this.screenDirty = true;
     this.cpu.reset(entryPoint, 0xff40);
     this.cpu.iy = 0x5c3a; // Standard Spectrum IY pointer for ROM compatibility
   }
@@ -134,6 +139,7 @@ export class SpectrumMachine implements MemoryBus {
     this.callStack = [];
     this.recentWrites.clear();
     this.writeSeq = 1;
+    this.screenDirty = true;
   }
 
   loadProgram(
@@ -179,6 +185,7 @@ export class SpectrumMachine implements MemoryBus {
     // Clear recentWrites after initial load so only runtime mutations flash
     this.recentWrites.clear();
     this.writeSeq = 1;
+    this.screenDirty = true;
   }
 
   setDebugMaps(addressToLabel: Map<number, string>, sourceMap: Map<number, SourceLocation>): void {
@@ -193,7 +200,11 @@ export class SpectrumMachine implements MemoryBus {
   write(addr: number, val: number): void {
     const a = addr & 0xffff;
     if (a < 0x4000) return; // ROM is read-only
-    this.memory[a] = val & 0xff;
+    const byte = val & 0xff;
+    if (a < 0x5b00 && this.memory[a] !== byte) {
+      this.screenDirty = true;
+    }
+    this.memory[a] = byte;
     this.recentWrites.set(a, this.writeSeq++);
     if (this.recentWrites.size > 512) {
       // prune oldest entries periodically
@@ -230,7 +241,11 @@ export class SpectrumMachine implements MemoryBus {
   outPort(port: number, val: number): void {
     const lo = port & 0xff;
     if ((lo & 0x01) === 0) {
-      this.border = val & 0x07;
+      const nextBorder = val & 0x07;
+      if (nextBorder !== this.border) {
+        this.border = nextBorder;
+        this.screenDirty = true;
+      }
       const newBeep = (val >> 4) & 1;
       if (newBeep !== this.beeperBit) {
         this.beeperBit = newBeep;
@@ -299,6 +314,7 @@ export class SpectrumMachine implements MemoryBus {
   renderScreen(imageData: ImageData, flashInvert: boolean): void {
     const data = imageData.data;
     const mem = this.memory;
+    let hasFlash = false;
 
     for (let y = 0; y < 192; y++) {
       // ZX Spectrum pixel address formula:
@@ -314,7 +330,9 @@ export class SpectrumMachine implements MemoryBus {
         const byte = mem[pixelRowAddr + col];
         const attr = mem[attrRowAddr + col];
         const bright = (attr & 0x40) ? 8 : 0;
-        const flash = (attr & 0x80) !== 0 && flashInvert;
+        const isFlashAttr = (attr & 0x80) !== 0;
+        if (isFlashAttr) hasFlash = true;
+        const flash = isFlashAttr && flashInvert;
         const inkIdx = (attr & 0x07) + bright;
         const paperIdx = ((attr >> 3) & 0x07) + bright;
 
@@ -333,6 +351,9 @@ export class SpectrumMachine implements MemoryBus {
         }
       }
     }
+
+    this.screenHasFlash = hasFlash;
+    this.screenDirty = false;
   }
 
   // Keyboard mapping: browser KeyboardEvent.code -> [row, bit]
