@@ -287,23 +287,27 @@ export class SpectrumMachine implements MemoryBus {
     }
   }
 
+  // Returns true if the instruction at `addr` is a repeating ED block op (LDIR/LDDR/CPIR/CPDR/INIR/OTIR/INDR/OTDR)
+  isRepeatingBlockOp(addr: number): boolean {
+    if (this.read(addr) !== 0xed) return false;
+    const op2 = this.read((addr + 1) & 0xffff);
+    return op2 >= 0xb0 && op2 <= 0xbb && (op2 & 0x04) === 0;
+  }
+
   // Returns true if the instruction at `addr` is CALL, CALL cc, RST, or repeating block (LDIR/LDDR/CPIR/CPDR)
-  isCallOrStepOverTarget(addr: number): { isOver: boolean; nextAddr: number } {
+  isCallOrStepOverTarget(addr: number): { isOver: boolean; nextAddr: number; isBlockRepeat: boolean } {
     const op = this.read(addr);
     // CALL nn (0xCD)
-    if (op === 0xcd) return { isOver: true, nextAddr: (addr + 3) & 0xffff };
+    if (op === 0xcd) return { isOver: true, nextAddr: (addr + 3) & 0xffff, isBlockRepeat: false };
     // CALL cc, nn
-    if ((op & 0xc7) === 0xc4) return { isOver: true, nextAddr: (addr + 3) & 0xffff };
+    if ((op & 0xc7) === 0xc4) return { isOver: true, nextAddr: (addr + 3) & 0xffff, isBlockRepeat: false };
     // RST p
-    if ((op & 0xc7) === 0xc7) return { isOver: true, nextAddr: (addr + 1) & 0xffff };
+    if ((op & 0xc7) === 0xc7) return { isOver: true, nextAddr: (addr + 1) & 0xffff, isBlockRepeat: false };
     // Repeating ED block ops (LDIR=B0, CPIR=B1, INIR=B2, OTIR=B3, LDDR=B8, CPDR=B9, INDR=BA, OTDR=BB)
-    if (op === 0xed) {
-      const op2 = this.read((addr + 1) & 0xffff);
-      if (op2 >= 0xb0 && op2 <= 0xbb && (op2 & 0x04) === 0) {
-        return { isOver: true, nextAddr: (addr + 2) & 0xffff };
-      }
+    if (this.isRepeatingBlockOp(addr)) {
+      return { isOver: true, nextAddr: (addr + 2) & 0xffff, isBlockRepeat: true };
     }
-    return { isOver: false, nextAddr: addr };
+    return { isOver: false, nextAddr: addr, isBlockRepeat: false };
   }
 
   snapshot(): CpuSnapshot {

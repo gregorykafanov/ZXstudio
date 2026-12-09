@@ -8,11 +8,13 @@ import {
   Moon,
   Pause,
   Play,
+  Redo2,
   RotateCcw,
   Settings,
   StepForward,
   Sun,
   Sunset,
+  Undo2,
   Upload,
   X,
 } from 'lucide-react';
@@ -36,10 +38,12 @@ import {
   ConsoleEntry,
   CpuSnapshot,
   DEFAULT_OPTIMIZATIONS,
+  DEFAULT_VIRTUAL_KEYPAD_SETTINGS,
   DeletedEntry,
   ExecutionStatus,
   OptimizationSettings,
   ProjectNode,
+  VirtualKeypadSettings,
 } from './types/ide';
 import { assembleProject } from './z80/assembler';
 import { SpectrumMachine, TSTATES_PER_FRAME } from './z80/spectrum';
@@ -59,6 +63,8 @@ const STORAGE_KEY_CODE_FONT_WEIGHT = 'zxstudio_code_font_weight_v1';
 const STORAGE_KEY_TRASH = 'zxstudio_trash_v1';
 const STORAGE_KEY_SWAP_BOTTOM_PANES = 'zxstudio_swap_bottom_panes_v2';
 const STORAGE_KEY_OPTIMIZATIONS = 'zxstudio_optimizations_v1';
+const STORAGE_KEY_FLOAT_KEYS = 'zxstudio_float_keys_v1';
+const STORAGE_KEY_VIRTUAL_KEYPAD = 'zxstudio_virtual_keypad_v1';
 
 interface SavedWorkspace {
   projectName: string;
@@ -304,6 +310,38 @@ export default function App() {
     []
   );
 
+  const [virtualKeypad, setVirtualKeypad] = useState<VirtualKeypadSettings>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_VIRTUAL_KEYPAD);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<VirtualKeypadSettings>;
+        const clamp = (val: unknown, fallback: number, min: number, max: number) =>
+          typeof val === 'number' && Number.isFinite(val)
+            ? Math.min(max, Math.max(min, Math.round(val)))
+            : fallback;
+        return {
+          floatKeys: parsed.floatKeys === true,
+          buttonWidth: clamp(parsed.buttonWidth, DEFAULT_VIRTUAL_KEYPAD_SETTINGS.buttonWidth, 26, 76),
+          buttonHeight: clamp(parsed.buttonHeight, DEFAULT_VIRTUAL_KEYPAD_SETTINGS.buttonHeight, 24, 60),
+          fontSize: clamp(parsed.fontSize, DEFAULT_VIRTUAL_KEYPAD_SETTINGS.fontSize, 10, 24),
+          keyGap: clamp(parsed.keyGap, DEFAULT_VIRTUAL_KEYPAD_SETTINGS.keyGap, 0, 16),
+        };
+      }
+      const legacyFloat = localStorage.getItem(STORAGE_KEY_FLOAT_KEYS) === 'true';
+      return { ...DEFAULT_VIRTUAL_KEYPAD_SETTINGS, floatKeys: legacyFloat };
+    } catch {
+      return { ...DEFAULT_VIRTUAL_KEYPAD_SETTINGS };
+    }
+  });
+
+  const handleChangeVirtualKeypad = useCallback((patch: Partial<VirtualKeypadSettings>) => {
+    setVirtualKeypad((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleResetVirtualKeypad = useCallback(() => {
+    setVirtualKeypad({ ...DEFAULT_VIRTUAL_KEYPAD_SETTINGS });
+  }, []);
+
   const [layout, setLayout] = useState<LayoutSizes>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_LAYOUT);
@@ -321,6 +359,22 @@ export default function App() {
   const rightSectionRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const editorKeypadRef = useRef<AsmEditorKeypadActions | null>(null);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [editorSessionId, setEditorSessionId] = useState(0);
+
+  const handleHistoryStateChange = useCallback((nextCanUndo: boolean, nextCanRedo: boolean) => {
+    setCanUndo(nextCanUndo);
+    setCanRedo(nextCanRedo);
+  }, []);
+
+  const handleUndoEditor = useCallback(() => {
+    editorKeypadRef.current?.undo();
+  }, []);
+
+  const handleRedoEditor = useCallback(() => {
+    editorKeypadRef.current?.redo();
+  }, []);
 
   const handleInsertTextToEditor = useCallback((text: string) => {
     editorKeypadRef.current?.insertText(text);
@@ -334,6 +388,14 @@ export default function App() {
   const handlePasteToEditor = useCallback(async () => {
     if (!editorKeypadRef.current) return 'empty' as const;
     return editorKeypadRef.current.pasteAtCursor();
+  }, []);
+
+  const handleDeleteTabInEditor = useCallback(() => {
+    editorKeypadRef.current?.deleteTab();
+  }, []);
+
+  const handleToggleCommentBlockInEditor = useCallback(() => {
+    editorKeypadRef.current?.toggleCommentBlock();
   }, []);
 
   useEffect(() => {
@@ -391,6 +453,15 @@ export default function App() {
       // ignore
     }
   }, [rightPaneCollapsed]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_VIRTUAL_KEYPAD, JSON.stringify(virtualKeypad));
+      localStorage.setItem(STORAGE_KEY_FLOAT_KEYS, String(virtualKeypad.floatKeys));
+    } catch {
+      // ignore
+    }
+  }, [virtualKeypad]);
 
   useEffect(() => {
     try {
@@ -836,6 +907,7 @@ export default function App() {
       }
     }
     const res = assembleProject(filesMap, 'main.asm');
+    assemblyRef.current = res;
     setAssembly(res);
     return res;
   }, [nodes, filePathById]);
@@ -910,9 +982,15 @@ export default function App() {
       handleBuildAndRun();
       return;
     }
-    // Execute 1 step first if currently sitting on a breakpoint so we don't immediately re-trip
+    // Execute 1 step first (or finish repeating block op like LDIR) if sitting on a breakpoint
     if (bpAddrSetRef.current.has(machine.cpu.pc)) {
+      const startPc = machine.cpu.pc;
+      const isBlockRepeat = machine.isRepeatingBlockOp(startPc);
+      let blockGuard = 0;
       machine.cpu.step();
+      while (isBlockRepeat && machine.cpu.pc === startPc && blockGuard < 2000000) {
+        blockGuard += machine.cpu.step();
+      }
     }
     setStatus('running');
   }, [handleBuildAndRun, machine]);
@@ -949,9 +1027,16 @@ export default function App() {
       return false;
     }
     machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap, bootMode);
+    const bpSet = new Set<number>();
+    for (const bp of breakpoints) {
+      if (!bp.enabled) continue;
+      const addr = res.lineToAddress.get(`${bp.filePath}:${bp.line}`);
+      if (addr !== undefined) bpSet.add(addr);
+    }
+    bpAddrSetRef.current = bpSet;
     syncUiFromMachine(false);
     return true;
-  }, [compileCurrentProject, machine, bootMode, syncUiFromMachine, appendLog, jumpToSource]);
+  }, [compileCurrentProject, machine, breakpoints, bootMode, syncUiFromMachine, appendLog, jumpToSource]);
 
   // Step Into (1 Z80 instruction)
   const handleStepInto = useCallback(() => {
@@ -981,20 +1066,24 @@ export default function App() {
     if (!ensureReadyForDebug()) return;
     if (statusRef.current === 'running') setStatus('paused');
 
-    const { isOver, nextAddr } = machine.isCallOrStepOverTarget(machine.cpu.pc);
+    const startPc = machine.cpu.pc;
+    const { isOver, nextAddr, isBlockRepeat } = machine.isCallOrStepOverTarget(startPc);
     if (!isOver) {
       handleStepInto();
       return;
     }
 
-    const maxCycles = 500000;
+    const maxCycles = 2000000;
     let cycles = 0;
     let hitBp = false;
 
     // Execute first instruction (the CALL/RST/LDIR)
-    machine.cpu.step();
+    cycles += machine.cpu.step();
     while (machine.cpu.pc !== nextAddr && cycles < maxCycles) {
-      if (bpAddrSetRef.current.has(machine.cpu.pc)) {
+      if (
+        bpAddrSetRef.current.has(machine.cpu.pc) &&
+        !(isBlockRepeat && machine.cpu.pc === startPc)
+      ) {
         hitBp = true;
         break;
       }
@@ -1059,6 +1148,88 @@ export default function App() {
       );
     }
   }, [ensureReadyForDebug, machine, handleStepInto, syncUiFromMachine, jumpToSource, appendLog]);
+
+  // Run / Advance execution to next breakpoint
+  const handleRunToNextBreakpoint = useCallback(() => {
+    if (!ensureReadyForDebug()) return;
+
+    if (bpAddrSetRef.current.size === 0) {
+      appendLog('warning', 'Нет активных точек останова в проекте.');
+      return;
+    }
+
+    // If currently stopped on a breakpoint, step past it (or finish repeating block op like LDIR)
+    if (bpAddrSetRef.current.has(machine.cpu.pc)) {
+      const startPc = machine.cpu.pc;
+      const isBlockRepeat = machine.isRepeatingBlockOp(startPc);
+      if (machine.cpu.halted && machine.cpu.iff1) {
+        machine.cpu.interrupt();
+      } else {
+        machine.cpu.step();
+      }
+      let blockGuard = 0;
+      while (isBlockRepeat && machine.cpu.pc === startPc && blockGuard < 2000000) {
+        blockGuard += machine.cpu.step();
+      }
+      let intGuard = 0;
+      while (machine.callStack.some((f) => f.kind === 'INT') && intGuard++ < 2000) {
+        machine.cpu.step();
+      }
+    }
+
+    const maxFrames = 120;
+    let hitBp = false;
+    let deadHalt = false;
+
+    for (let f = 0; f < maxFrames; f++) {
+      let frameCycles = 0;
+      while (frameCycles < TSTATES_PER_FRAME) {
+        if (bpAddrSetRef.current.has(machine.cpu.pc)) {
+          hitBp = true;
+          break;
+        }
+        if (machine.cpu.halted) {
+          if (machine.cpu.iff1) {
+            frameCycles = TSTATES_PER_FRAME;
+            machine.cpu.tStates += 4;
+            break;
+          }
+          deadHalt = true;
+          break;
+        }
+        frameCycles += machine.cpu.step();
+      }
+      if (hitBp || deadHalt) break;
+      machine.cpu.interrupt();
+    }
+
+    if (hitBp) {
+      setStatus('paused');
+      syncUiFromMachine(true);
+      const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
+      if (loc) jumpToSource(loc.filePath, loc.line);
+      appendLog(
+        'warning',
+        `Точка останова: #${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
+        loc?.filePath,
+        loc?.line
+      );
+      return;
+    }
+
+    if (deadHalt) {
+      setStatus('halted');
+      syncUiFromMachine(true);
+      const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
+      if (loc) jumpToSource(loc.filePath, loc.line);
+      appendLog('warning', 'Процессор остановлен (HALT с запрещёнными прерываниями).');
+      return;
+    }
+
+    syncUiFromMachine(true);
+    setStatus('running');
+    appendLog('info', 'Выполнение продолжено до следующей точки останова...');
+  }, [ensureReadyForDebug, machine, syncUiFromMachine, jumpToSource, appendLog]);
 
   // Pause emulator automatically when browser tab is hidden (optional optimization)
   useEffect(() => {
@@ -1187,6 +1358,9 @@ export default function App() {
         e.preventDefault();
         if (e.shiftKey) handleStepOut();
         else handleStepInto();
+      } else if (e.key === 'F8') {
+        e.preventDefault();
+        handleRunToNextBreakpoint();
       } else if (e.key === 'F5') {
         e.preventDefault();
         if (statusRef.current === 'running') handlePause();
@@ -1195,7 +1369,15 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleBuildAndRun, handleStepOver, handleStepInto, handleStepOut, handlePause, handleContinue]);
+  }, [
+    handleBuildAndRun,
+    handleStepOver,
+    handleStepInto,
+    handleStepOut,
+    handleRunToNextBreakpoint,
+    handlePause,
+    handleContinue,
+  ]);
 
   // File Tree handlers
   const handleSelectFile = (id: string) => {
@@ -1390,6 +1572,7 @@ export default function App() {
     const main = cloned.find((n) => n.type === 'file' && n.name === 'main.asm') || cloned.find((n) => n.type === 'file')!;
     setActiveFileId(main.id);
     setOpenTabIds([main.id]);
+    setEditorSessionId((s) => s + 1);
     if (bootMode === 'rom') {
       machine.bootRomToBasicReady(90);
     } else {
@@ -1548,6 +1731,7 @@ export default function App() {
           setLastDeletedId(null);
           setActiveFileId(nextActive);
           setOpenTabIds(validTabs.length > 0 ? validTabs : [nextActive]);
+          setEditorSessionId((s) => s + 1);
           if (bootMode === 'rom') {
             machine.bootRomToBasicReady(90);
           } else {
@@ -1653,9 +1837,9 @@ export default function App() {
       }}
       className="flex h-dvh w-full flex-col overflow-hidden bg-[#0B0E14] text-slate-100"
     >
-      {/* Top Bar: Brand — Debugger Controls — Primary Build & Run CTA */}
+      {/* Top Bar: Brand + Undo/Redo — Debugger Controls — Primary Build & Run CTA + Settings */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[#232A3B] bg-[#0F131C] px-4">
-        {/* Zone 1: Brand + Project Button */}
+        {/* Zone 1: Brand + Undo / Redo */}
         <div className="flex items-center gap-4 shrink-0">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <div className="flex h-4 w-4 flex-col justify-between py-0.5" aria-hidden="true">
@@ -1669,18 +1853,33 @@ export default function App() {
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setProjectModalOpen(true)}
-            aria-label="Project"
-            title={`Управление проектом: ${projectName || 'zxstudio-project'}`}
-            className={`flex items-center gap-1.5 rounded-md border border-[#232A3B] bg-[#0B0E14] py-1 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/50 hover:text-sky-200 whitespace-nowrap shrink-0 ${
-              abbreviation ? 'px-3' : 'px-2'
-            }`}
-          >
-            <Settings className="h-3.5 w-3.5 text-sky-400" />
-            {abbreviation && <span>Project</span>}
-          </button>
+          <div className="flex items-center gap-0.5 rounded-md border border-[#232A3B] bg-[#0B0E14] p-0.5 shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleUndoEditor}
+              disabled={!canUndo}
+              aria-label="Отменить (Undo)"
+              title="Отменить последнее действие (Ctrl+Z)"
+              className="flex h-7 w-7 items-center justify-center rounded text-slate-200 transition-colors hover:bg-white/[0.07] hover:text-sky-300 disabled:pointer-events-none disabled:opacity-35 cursor-pointer"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <div className="h-3.5 w-px bg-[#232A3B]" />
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleRedoEditor}
+              disabled={!canRedo}
+              aria-label="Повторить (Redo)"
+              title="Повторить отменённое действие (Ctrl+Y / Ctrl+Shift+Z)"
+              className="flex h-7 w-7 items-center justify-center rounded text-slate-200 transition-colors hover:bg-white/[0.07] hover:text-sky-300 disabled:pointer-events-none disabled:opacity-35 cursor-pointer"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
 
           <input
             ref={fileInputRef}
@@ -1775,6 +1974,32 @@ export default function App() {
             {abbreviation && <span>Out</span>}
           </button>
 
+          <button
+            type="button"
+            onClick={handleRunToNextBreakpoint}
+            aria-label="Next Breakpoint"
+            title="К следующей точке останова (F8)"
+            className={`flex items-center gap-1 rounded py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] whitespace-nowrap shrink-0 ${
+              abbreviation ? 'px-2.5' : 'px-2'
+            }`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className="h-3.5 w-3.5 text-sky-400"
+            >
+              <path d="M3 12h10.5" />
+              <path d="M10 8.5L13.5 12L10 15.5" />
+              <circle cx="19" cy="12" r="3" fill="#f43f5e" stroke="none" />
+            </svg>
+            {abbreviation && <span>Next BP</span>}
+          </button>
+
           <div className="h-4 w-px bg-[#232A3B]" />
 
           <button
@@ -1865,6 +2090,15 @@ export default function App() {
             ) : (
               <Sunset className="h-4 w-4 text-orange-500" />
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setProjectModalOpen(true)}
+            aria-label="Настройки проекта"
+            title={`Управление проектом: ${projectName || 'zxstudio-project'}`}
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-[#232A3B] bg-[#0B0E14] text-slate-200 transition-colors hover:border-sky-500/50 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 shrink-0 cursor-pointer"
+          >
+            <Settings className="h-4 w-4 text-sky-400" />
           </button>
         </div>
       </header>
@@ -2007,6 +2241,8 @@ export default function App() {
                   codeFontWeight={codeFontWeight}
                   fastScroll={optimizations.fastEditorScroll}
                   keypadActionsRef={editorKeypadRef}
+                  historySessionId={editorSessionId}
+                  onHistoryStateChange={handleHistoryStateChange}
                 />
               </div>
             </div>
@@ -2059,6 +2295,9 @@ export default function App() {
                 onInsertText={handleInsertTextToEditor}
                 onCopySelection={handleCopyFromEditor}
                 onPasteAtCursor={handlePasteToEditor}
+                onDeleteTab={handleDeleteTabInEditor}
+                onToggleCommentBlock={handleToggleCommentBlockInEditor}
+                keypadSettings={virtualKeypad}
               />
             )}
           </div>
@@ -2153,6 +2392,9 @@ export default function App() {
                 onInsertText={handleInsertTextToEditor}
                 onCopySelection={handleCopyFromEditor}
                 onPasteAtCursor={handlePasteToEditor}
+                onDeleteTab={handleDeleteTabInEditor}
+                onToggleCommentBlock={handleToggleCommentBlockInEditor}
+                keypadSettings={virtualKeypad}
               />
             ) : (
               <DebuggerPanel
@@ -2196,6 +2438,9 @@ export default function App() {
         onChangeSwapBottomPanes={setSwapBottomPanes}
         optimizations={optimizations}
         onChangeOptimization={handleChangeOptimization}
+        virtualKeypad={virtualKeypad}
+        onChangeVirtualKeypad={handleChangeVirtualKeypad}
+        onResetVirtualKeypad={handleResetVirtualKeypad}
         onOpenHelp={() => {
           setProjectModalOpen(false);
           setHelpOpen(true);

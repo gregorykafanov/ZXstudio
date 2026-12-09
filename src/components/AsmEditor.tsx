@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { Breakpoint, CompileDiagnostic } from '../types/ide';
 import {
@@ -40,13 +40,37 @@ interface AsmEditorProps {
   codeFontWeight?: number;
   fastScroll?: boolean;
   keypadActionsRef?: React.MutableRefObject<AsmEditorKeypadActions | null>;
+  historySessionId?: number;
+  onHistoryStateChange?: (canUndo: boolean, canRedo: boolean) => void;
 }
 
 export interface AsmEditorKeypadActions {
   insertText: (text: string) => void;
   copySelection: () => Promise<boolean>;
   pasteAtCursor: () => Promise<'ok' | 'empty' | 'denied'>;
+  deleteTab: () => void;
+  toggleCommentBlock: () => void;
+  undo: () => void;
+  redo: () => void;
 }
+
+interface HistoryEntry {
+  content: string;
+  start: number;
+  end: number;
+}
+
+type HistoryEditKind = 'typing' | 'delete' | 'discrete';
+
+interface FileHistory {
+  past: HistoryEntry[];
+  future: HistoryEntry[];
+  lastGroupAt: number;
+  lastGroupKind: HistoryEditKind | null;
+}
+
+const MAX_HISTORY_ENTRIES = 150;
+const HISTORY_GROUP_MS = 650;
 
 let lastCopiedFallback = '';
 
@@ -54,6 +78,11 @@ const STORAGE_KEY_FONT_SIZE = 'zxstudio_editor_font_size_v1';
 const DEFAULT_FONT_SIZE = 14;
 const MIN_FONT_SIZE = 11;
 const MAX_FONT_SIZE = 28;
+
+const STORAGE_KEY_AC_WIDTH = 'zxstudio_autocomplete_width_v1';
+const DEFAULT_AC_WIDTH = 320;
+const MIN_AC_WIDTH = 240;
+const MAX_AC_WIDTH = 680;
 
 const MNEMONIC_SET = new Set([
   ...Z80_INSTRUCTIONS.map((i) => i.label),
@@ -213,6 +242,8 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   codeFontWeight = 400,
   fastScroll = false,
   keypadActionsRef,
+  historySessionId = 0,
+  onHistoryStateChange,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
@@ -225,6 +256,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   const scrollPosRef = useRef<{ top: number; left: number }>({ top: 0, left: 0 });
   const lastSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const lineCacheRef = useRef<Map<string, React.ReactNode[]>>(new Map());
+  const historyByFileRef = useRef<Map<string, FileHistory>>(new Map());
 
   const [fontSize, setFontSize] = useState<number>(() => {
     try {
@@ -284,12 +316,48 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   const [modKeyHeld, setModKeyHeld] = useState(false);
   const [hoverLink, setHoverLink] = useState<LinkTarget | null>(null);
 
+  const acPopupRef = useRef<HTMLDivElement>(null);
+  const isResizingAcRef = useRef(false);
+  const acMetaRef = useRef<{ open: boolean; pos: number; count: number }>({
+    open: false,
+    pos: 0,
+    count: 0,
+  });
+
   // Autocomplete state
   const [acOpen, setAcOpen] = useState(false);
   const [acItems, setAcItems] = useState<AutocompleteItem[]>([]);
   const [acIndex, setAcIndex] = useState(0);
   const [acRange, setAcRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
-  const [acPos, setAcPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const [acWidth, setAcWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(STORAGE_KEY_AC_WIDTH));
+      if (!Number.isNaN(saved) && saved >= MIN_AC_WIDTH && saved <= MAX_AC_WIDTH) {
+        return Math.round(saved);
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_AC_WIDTH;
+  });
+  const acWidthRef = useRef(acWidth);
+  acWidthRef.current = acWidth;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_AC_WIDTH, String(acWidth));
+    } catch {
+      // ignore
+    }
+  }, [acWidth]);
+
+  const [acPos, setAcPos] = useState<{ top: number; left: number; maxHeight: number }>({
+    top: 0,
+    left: 0,
+    maxHeight: 244,
+  });
+
+  acMetaRef.current = { open: acOpen, pos: acRange.end, count: acItems.length };
 
   const lines = useMemo(() => content.split(/\r?\n/), [content]);
 
@@ -298,11 +366,26 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     return /\.(txt|md)(?:$|\.)/i.test(fileName);
   }, [filePath]);
 
+  const emitHistoryState = useCallback(
+    (targetPath: string) => {
+      const hist = historyByFileRef.current.get(targetPath);
+      onHistoryStateChange?.(Boolean(hist && hist.past.length > 0), Boolean(hist && hist.future.length > 0));
+    },
+    [onHistoryStateChange]
+  );
+
+  useEffect(() => {
+    historyByFileRef.current.clear();
+    emitHistoryState(filePath);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historySessionId]);
+
   useEffect(() => {
     setAcOpen(false);
     setHoverLink(null);
     lastSelectionRef.current = { start: 0, end: 0 };
-  }, [filePath]);
+    emitHistoryState(filePath);
+  }, [filePath, emitHistoryState]);
 
   const bpLines = useMemo(() => {
     const set = new Set<number>();
@@ -334,6 +417,73 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     }
   }, []);
 
+  const computePopupPosition = useCallback(
+    (ta: HTMLTextAreaElement, pos: number, itemCount: number) => {
+      const before = ta.value.slice(0, pos);
+      const split = before.split('\n');
+      const lineIdx = split.length - 1;
+      const lineBefore = split[split.length - 1];
+      let visualCol = 0;
+      for (let i = 0; i < lineBefore.length; i++) {
+        visualCol += lineBefore[i] === '\t' ? 4 - (visualCol % 4) : 1;
+      }
+
+      const charW = charMeasureRef.current
+        ? charMeasureRef.current.getBoundingClientRect().width / 10 || fallbackCharWidth
+        : fallbackCharWidth;
+
+      const rect = ta.getBoundingClientRect();
+      const caretTop = rect.top + 12 + lineIdx * lineHeight - ta.scrollTop;
+      const caretBottom = caretTop + lineHeight;
+      const caretLeft = rect.left + 12 + visualCol * charW - ta.scrollLeft;
+
+      const vv = window.visualViewport;
+      const vpW = vv ? vv.width : window.innerWidth;
+      const vpH = vv ? vv.height : window.innerHeight;
+      const vpLeft = vv ? vv.offsetLeft : 0;
+      const vpTop = vv ? vv.offsetTop : 0;
+      const margin = 8;
+      const maxHeight = Math.max(120, Math.floor(vpH - margin * 2));
+
+      const popupRect = acPopupRef.current?.getBoundingClientRect();
+      const popupW = Math.min(
+        popupRect && popupRect.width > 0 ? popupRect.width : acWidthRef.current,
+        vpW - margin * 2
+      );
+      const estH = Math.min(Math.max(1, itemCount) * 30 + 34, 244);
+      const popupH = Math.min(popupRect && popupRect.height > 0 ? popupRect.height : estH, maxHeight);
+
+      const spaceBelowEditor = rect.bottom - caretBottom;
+      const spaceAboveEditor = caretTop - rect.top;
+      const spaceBelowVp = vpTop + vpH - margin - caretBottom;
+      const spaceAboveVp = caretTop - (vpTop + margin);
+
+      let top: number;
+      if (spaceBelowEditor >= popupH + 2 && spaceBelowVp >= popupH + 2) {
+        top = caretBottom + 2;
+      } else if (spaceAboveEditor >= popupH + 2 && spaceAboveVp >= popupH + 2) {
+        top = caretTop - popupH - 2;
+      } else if (spaceBelowVp >= popupH + 2 && spaceBelowVp >= spaceAboveVp) {
+        top = caretBottom + 2;
+      } else if (spaceAboveVp >= popupH + 2) {
+        top = caretTop - popupH - 2;
+      } else if (spaceAboveVp > spaceBelowVp) {
+        top = Math.max(vpTop + margin, caretTop - popupH - 2);
+      } else {
+        top = Math.min(caretBottom + 2, vpTop + vpH - popupH - margin);
+      }
+      top = Math.max(vpTop + margin, Math.min(top, vpTop + vpH - popupH - margin));
+
+      const left = Math.max(
+        vpLeft + margin,
+        Math.min(caretLeft, vpLeft + vpW - popupW - margin)
+      );
+
+      return { top: Math.round(top), left: Math.round(left), maxHeight };
+    },
+    [fallbackCharWidth, lineHeight]
+  );
+
   // Sync scroll across gutter, highlight layer, and textarea via exact transform offsets
   const handleScroll = useCallback(() => {
     const ta = textareaRef.current;
@@ -347,7 +497,17 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
       setScrollTop(top);
       setScrollLeft(left);
     }
-  }, [fastScroll, applyScrollTransforms]);
+    if (acMetaRef.current.open) {
+      const next = computePopupPosition(ta, acMetaRef.current.pos, acMetaRef.current.count);
+      setAcPos((prev) =>
+        Math.abs(prev.top - next.top) > 0.5 ||
+        Math.abs(prev.left - next.left) > 0.5 ||
+        prev.maxHeight !== next.maxHeight
+          ? next
+          : prev
+      );
+    }
+  }, [fastScroll, applyScrollTransforms, computePopupPosition]);
 
   useEffect(() => {
     if (!fastScroll) {
@@ -562,6 +722,121 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     setCursorCol(split[split.length - 1].length + 1);
   }, []);
 
+  const recordHistory = useCallback(
+    (
+      prevContent: string,
+      prevStart: number,
+      prevEnd: number,
+      kind: HistoryEditKind,
+      breakGroupAfter = false
+    ) => {
+      let hist = historyByFileRef.current.get(filePath);
+      if (!hist) {
+        hist = { past: [], future: [], lastGroupAt: 0, lastGroupKind: null };
+        historyByFileRef.current.set(filePath, hist);
+      }
+
+      const now = Date.now();
+      const canCoalesce =
+        kind !== 'discrete' &&
+        hist.lastGroupKind === kind &&
+        now - hist.lastGroupAt <= HISTORY_GROUP_MS &&
+        hist.past.length > 0;
+
+      hist.future = [];
+
+      if (!canCoalesce) {
+        hist.past.push({
+          content: prevContent,
+          start: prevStart,
+          end: prevEnd,
+        });
+        if (hist.past.length > MAX_HISTORY_ENTRIES) {
+          hist.past.shift();
+        }
+      }
+
+      hist.lastGroupAt = now;
+      hist.lastGroupKind = breakGroupAfter ? 'discrete' : kind;
+      emitHistoryState(filePath);
+    },
+    [filePath, emitHistoryState]
+  );
+
+  const performUndo = useCallback(() => {
+    const hist = historyByFileRef.current.get(filePath);
+    if (!hist || hist.past.length === 0) return;
+    const ta = textareaRef.current;
+    const wasFocused = ta ? document.activeElement === ta : false;
+    const curStart = ta && wasFocused ? (ta.selectionStart ?? 0) : lastSelectionRef.current.start;
+    const curEnd = ta && wasFocused ? (ta.selectionEnd ?? curStart) : lastSelectionRef.current.end;
+
+    const prevEntry = hist.past.pop()!;
+    hist.future.push({
+      content,
+      start: curStart,
+      end: curEnd,
+    });
+    if (hist.future.length > MAX_HISTORY_ENTRIES) {
+      hist.future.shift();
+    }
+    hist.lastGroupAt = 0;
+    hist.lastGroupKind = null;
+
+    lastSelectionRef.current = { start: prevEntry.start, end: prevEntry.end };
+    onChange(prevEntry.content);
+    setAcOpen(false);
+    emitHistoryState(filePath);
+
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      if (wasFocused) {
+        el.focus({ preventScroll: true });
+      }
+      el.setSelectionRange(prevEntry.start, prevEntry.end);
+      updateCursorMeta(el);
+      handleScroll();
+    });
+  }, [filePath, content, onChange, emitHistoryState, updateCursorMeta, handleScroll]);
+
+  const performRedo = useCallback(() => {
+    const hist = historyByFileRef.current.get(filePath);
+    if (!hist || hist.future.length === 0) return;
+    const ta = textareaRef.current;
+    const wasFocused = ta ? document.activeElement === ta : false;
+    const curStart = ta && wasFocused ? (ta.selectionStart ?? 0) : lastSelectionRef.current.start;
+    const curEnd = ta && wasFocused ? (ta.selectionEnd ?? curStart) : lastSelectionRef.current.end;
+
+    const nextEntry = hist.future.pop()!;
+    hist.past.push({
+      content,
+      start: curStart,
+      end: curEnd,
+    });
+    if (hist.past.length > MAX_HISTORY_ENTRIES) {
+      hist.past.shift();
+    }
+    hist.lastGroupAt = 0;
+    hist.lastGroupKind = null;
+
+    lastSelectionRef.current = { start: nextEntry.start, end: nextEntry.end };
+    onChange(nextEntry.content);
+    setAcOpen(false);
+    emitHistoryState(filePath);
+
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      if (wasFocused) {
+        el.focus({ preventScroll: true });
+      }
+      el.setSelectionRange(nextEntry.start, nextEntry.end);
+      updateCursorMeta(el);
+      handleScroll();
+    });
+  }, [filePath, content, onChange, emitHistoryState, updateCursorMeta, handleScroll]);
+
   const insertTextAtCursor = useCallback(
     (rawText: string) => {
       const ta = textareaRef.current;
@@ -576,6 +851,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
       const nextVal = value.slice(0, start) + text + value.slice(end);
       const nextCaret = start + text.length;
 
+      recordHistory(value, start, end, 'discrete');
       lastSelectionRef.current = { start: nextCaret, end: nextCaret };
       onChange(nextVal);
       setAcOpen(false);
@@ -591,7 +867,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
         handleScroll();
       });
     },
-    [onChange, updateCursorMeta, handleScroll]
+    [onChange, recordHistory, updateCursorMeta, handleScroll]
   );
 
   const copySelection = useCallback(async (): Promise<boolean> => {
@@ -680,6 +956,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     const nextVal = latestValue.slice(0, safeStart) + pasted + latestValue.slice(safeEnd);
     const nextCaret = safeStart + pasted.length;
 
+    recordHistory(latestValue, safeStart, safeEnd, 'discrete');
     lastSelectionRef.current = { start: nextCaret, end: nextCaret };
     onChange(nextVal);
     setAcOpen(false);
@@ -696,147 +973,126 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     });
 
     return 'ok';
-  }, [onChange, updateCursorMeta, handleScroll]);
+  }, [onChange, recordHistory, updateCursorMeta, handleScroll]);
 
-  useEffect(() => {
-    if (!keypadActionsRef) return;
-    keypadActionsRef.current = {
-      insertText: insertTextAtCursor,
-      copySelection,
-      pasteAtCursor,
-    };
-    return () => {
-      keypadActionsRef.current = null;
-    };
-  }, [keypadActionsRef, insertTextAtCursor, copySelection, pasteAtCursor]);
+  const deleteTab = useCallback(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const wasFocused = document.activeElement === ta;
+    const value = ta.value;
+    const rawStart = wasFocused ? (ta.selectionStart ?? 0) : lastSelectionRef.current.start;
+    const rawEnd = wasFocused ? (ta.selectionEnd ?? rawStart) : lastSelectionRef.current.end;
+    const selStart = Math.max(0, Math.min(value.length, Math.min(rawStart, rawEnd)));
+    const selEnd = Math.max(selStart, Math.min(value.length, Math.max(rawStart, rawEnd)));
 
-  const triggerAutocomplete = (ta: HTMLTextAreaElement, force = false) => {
-    if (isPlainTextFile) {
-      setAcOpen(false);
-      return;
-    }
-    const pos = ta.selectionStart;
-    const text = ta.value;
-    const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
-    const linePrefix = text.slice(lineStart, pos);
-
-    // Do not show autocomplete inside comments
-    if (linePrefix.includes(';')) {
-      setAcOpen(false);
-      return;
-    }
-
-    // Check INCLUDE "..."
-    const incMatch = /\bINCLUDE\s+["']([^"']*)$/i.exec(linePrefix);
-    if (incMatch) {
-      const typed = incMatch[1].toLowerCase();
-      const start = pos - incMatch[1].length;
-      const fileItems: AutocompleteItem[] = allFilePaths
-        .filter((p) => p !== filePath && p.toLowerCase().includes(typed))
-        .map((p) => ({
-          label: p,
-          kind: 'file',
-          detail: 'Подключить файл проекта',
-        }));
-      if (fileItems.length > 0) {
-        positionPopup(ta, pos);
-        setAcRange({ start, end: pos });
-        setAcItems(fileItems.slice(0, 10));
-        setAcIndex(0);
-        setAcOpen(true);
+    // If single caret is right after inline tab/spaces (with code before it on the line), remove those spaces
+    if (selStart === selEnd && selStart > 0) {
+      const lineStart = value.lastIndexOf('\n', selStart - 1) + 1;
+      const beforeCaretOnLine = value.slice(lineStart, selStart);
+      const trailingMatch = /(\t| {1,4})$/.exec(beforeCaretOnLine);
+      if (
+        trailingMatch &&
+        /\S/.test(beforeCaretOnLine.slice(0, beforeCaretOnLine.length - trailingMatch[0].length))
+      ) {
+        const removeLen = trailingMatch[0].length;
+        const nextVal = value.slice(0, selStart - removeLen) + value.slice(selStart);
+        const nextCaret = selStart - removeLen;
+        recordHistory(value, selStart, selEnd, 'discrete');
+        lastSelectionRef.current = { start: nextCaret, end: nextCaret };
+        onChange(nextVal);
+        setAcOpen(false);
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          if (wasFocused) el.focus({ preventScroll: true });
+          el.setSelectionRange(nextCaret, nextCaret);
+          updateCursorMeta(el);
+          handleScroll();
+        });
         return;
       }
     }
 
-    // Word prefix
-    const wordMatch = /([A-Za-z_.][A-Za-z0-9_.]*)$/.exec(linePrefix);
-    if (!wordMatch && !force) {
-      setAcOpen(false);
-      return;
+    // Outdent all selected lines (or current line)
+    const allLines = value.split('\n');
+    const lineStarts: number[] = [];
+    let offset = 0;
+    for (const ln of allLines) {
+      lineStarts.push(offset);
+      offset += ln.length + 1;
     }
 
-    const prefix = wordMatch ? wordMatch[1] : '';
-    if (prefix.length < 1 && !force) {
-      setAcOpen(false);
-      return;
+    const findLineIdx = (pos: number) => {
+      for (let i = lineStarts.length - 1; i >= 0; i--) {
+        if (pos >= lineStarts[i]) return i;
+      }
+      return 0;
+    };
+
+    const startLineIdx = findLineIdx(selStart);
+    let endLineIdx = findLineIdx(selEnd);
+    if (selEnd > selStart && value[selEnd - 1] === '\n' && endLineIdx > startLineIdx) {
+      endLineIdx -= 1;
     }
 
-    const start = pos - prefix.length;
-    const up = prefix.toUpperCase();
-
-    const symbolItems: AutocompleteItem[] = projectSymbols.map((s) => ({
-      label: s.name,
-      kind: s.kind,
-      detail: `${s.kind === 'constant' ? 'Константа' : 'Метка'} (${s.filePath})`,
-    }));
-
-    const pool = [...Z80_INSTRUCTIONS, ...Z80_DIRECTIVES, ...Z80_REGISTERS, ...symbolItems];
-    const seen = new Set<string>();
-    const matches = pool.filter((item) => {
-      const k = `${item.kind}:${item.label.toUpperCase()}`;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      if (!up) return true;
-      return item.label.toUpperCase().startsWith(up) || item.label.toUpperCase().includes(up);
-    });
-
-    // Prioritize exact prefix matches first
-    matches.sort((a, b) => {
-      const aStarts = a.label.toUpperCase().startsWith(up) ? 0 : 1;
-      const bStarts = b.label.toUpperCase().startsWith(up) ? 0 : 1;
-      if (aStarts !== bStarts) return aStarts - bStarts;
-      return a.label.length - b.label.length;
-    });
-
-    if (matches.length === 0 || (matches.length === 1 && matches[0].label.toUpperCase() === up && !force)) {
-      setAcOpen(false);
-      return;
+    let changed = false;
+    const removedCounts = new Map<number, number>();
+    for (let i = startLineIdx; i <= endLineIdx; i++) {
+      const orig = allLines[i];
+      let removeCount = 0;
+      if (orig.startsWith('\t')) {
+        removeCount = 1;
+      } else {
+        const m = /^( {1,4})/.exec(orig);
+        if (m) removeCount = m[1].length;
+      }
+      if (removeCount > 0) {
+        allLines[i] = orig.slice(removeCount);
+        removedCounts.set(i, removeCount);
+        changed = true;
+      } else {
+        removedCounts.set(i, 0);
+      }
     }
 
-    positionPopup(ta, pos);
-    setAcRange({ start, end: pos });
-    setAcItems(matches.slice(0, 10));
-    setAcIndex(0);
-    setAcOpen(true);
-  };
+    if (!changed) return;
 
-  const positionPopup = (ta: HTMLTextAreaElement, pos: number) => {
-    const before = ta.value.slice(0, pos);
-    const split = before.split('\n');
-    const lineIdx = split.length - 1;
-    const colIdx = split[split.length - 1].length;
-    const top = Math.min(
-      Math.max(24, (lineIdx + 1) * lineHeight + 12 - ta.scrollTop),
-      Math.max(24, ta.clientHeight - 190)
-    );
-    const left = Math.min(
-      Math.max(12, colIdx * getCharWidth() + 14 - ta.scrollLeft),
-      Math.max(12, ta.clientWidth - 310)
-    );
-    setAcPos({ top, left });
-  };
+    let totalRemoved = 0;
+    for (let i = startLineIdx; i <= endLineIdx; i++) {
+      totalRemoved += removedCounts.get(i) ?? 0;
+    }
+    const firstRemoved = removedCounts.get(startLineIdx) ?? 0;
+    const newStart = Math.max(lineStarts[startLineIdx], selStart - firstRemoved);
+    const newEnd =
+      selStart === selEnd
+        ? newStart
+        : Math.max(newStart, selEnd - totalRemoved);
 
-  const acceptAutocomplete = (item: AutocompleteItem) => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    const insert = item.insertText ?? item.label;
-    const nextVal = content.slice(0, acRange.start) + insert + content.slice(acRange.end);
+    const nextVal = allLines.join('\n');
+    recordHistory(value, selStart, selEnd, 'discrete');
+    lastSelectionRef.current = { start: newStart, end: newEnd };
     onChange(nextVal);
     setAcOpen(false);
-    const newCaret = acRange.start + insert.length;
-    requestAnimationFrame(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(newCaret, newCaret);
-        updateCursorMeta(textareaRef.current);
-      }
-    });
-  };
 
-  const toggleLineComments = (ta: HTMLTextAreaElement) => {
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      if (wasFocused) el.focus({ preventScroll: true });
+      el.setSelectionRange(newStart, newEnd);
+      updateCursorMeta(el);
+      handleScroll();
+    });
+  }, [onChange, recordHistory, updateCursorMeta, handleScroll]);
+
+  const toggleLineComments = useCallback(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const wasFocused = document.activeElement === ta;
     const value = ta.value;
-    const selStart = ta.selectionStart;
-    const selEnd = ta.selectionEnd;
+    const rawStart = wasFocused ? (ta.selectionStart ?? 0) : lastSelectionRef.current.start;
+    const rawEnd = wasFocused ? (ta.selectionEnd ?? rawStart) : lastSelectionRef.current.end;
+    const selStart = Math.max(0, Math.min(value.length, Math.min(rawStart, rawEnd)));
+    const selEnd = Math.max(selStart, Math.min(value.length, Math.max(rawStart, rawEnd)));
 
     const allLines = value.split('\n');
     const lineStarts: number[] = [];
@@ -904,11 +1160,176 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
         : Math.max(newStart, selEnd + totalDeltaBeforeEnd);
 
     const nextContent = allLines.join('\n');
+    recordHistory(value, selStart, selEnd, 'discrete');
+    lastSelectionRef.current = { start: newStart, end: newEnd };
     onChange(nextContent);
+    setAcOpen(false);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      if (wasFocused) el.focus({ preventScroll: true });
+      el.setSelectionRange(newStart, newEnd);
+      updateCursorMeta(el);
+      handleScroll();
+    });
+  }, [onChange, recordHistory, updateCursorMeta, handleScroll]);
+
+  useEffect(() => {
+    if (!keypadActionsRef) return;
+    keypadActionsRef.current = {
+      insertText: insertTextAtCursor,
+      copySelection,
+      pasteAtCursor,
+      deleteTab,
+      toggleCommentBlock: toggleLineComments,
+      undo: performUndo,
+      redo: performRedo,
+    };
+    return () => {
+      keypadActionsRef.current = null;
+    };
+  }, [
+    keypadActionsRef,
+    insertTextAtCursor,
+    copySelection,
+    pasteAtCursor,
+    deleteTab,
+    toggleLineComments,
+    performUndo,
+    performRedo,
+  ]);
+
+  const triggerAutocomplete = (ta: HTMLTextAreaElement, force = false) => {
+    if (isPlainTextFile) {
+      setAcOpen(false);
+      return;
+    }
+    const pos = ta.selectionStart;
+    const text = ta.value;
+    const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
+    const linePrefix = text.slice(lineStart, pos);
+
+    // Do not show autocomplete inside comments
+    if (linePrefix.includes(';')) {
+      setAcOpen(false);
+      return;
+    }
+
+    // Check INCLUDE "..."
+    const incMatch = /\bINCLUDE\s+["']([^"']*)$/i.exec(linePrefix);
+    if (incMatch) {
+      const typed = incMatch[1].toLowerCase();
+      const start = pos - incMatch[1].length;
+      const fileItems: AutocompleteItem[] = allFilePaths
+        .filter((p) => p !== filePath && p.toLowerCase().includes(typed))
+        .map((p) => ({
+          label: p,
+          kind: 'file',
+          detail: 'Подключить файл проекта',
+        }));
+      if (fileItems.length > 0) {
+        const nextItems = fileItems.slice(0, 10);
+        setAcRange({ start, end: pos });
+        setAcItems(nextItems);
+        setAcIndex(0);
+        setAcPos(computePopupPosition(ta, pos, nextItems.length));
+        setAcOpen(true);
+        return;
+      }
+    }
+
+    // Word prefix
+    const wordMatch = /([A-Za-z_.][A-Za-z0-9_.]*)$/.exec(linePrefix);
+    if (!wordMatch && !force) {
+      setAcOpen(false);
+      return;
+    }
+
+    const prefix = wordMatch ? wordMatch[1] : '';
+    if (prefix.length < 1 && !force) {
+      setAcOpen(false);
+      return;
+    }
+
+    const start = pos - prefix.length;
+    const up = prefix.toUpperCase();
+
+    const symbolItems: AutocompleteItem[] = projectSymbols.map((s) => ({
+      label: s.name,
+      kind: s.kind,
+      detail: `${s.kind === 'constant' ? 'Константа' : 'Метка'} (${s.filePath})`,
+    }));
+
+    const pool = [...Z80_INSTRUCTIONS, ...Z80_DIRECTIVES, ...Z80_REGISTERS, ...symbolItems];
+    const seen = new Set<string>();
+    const matches = pool.filter((item) => {
+      const k = `${item.kind}:${item.label.toUpperCase()}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      if (!up) return true;
+      return item.label.toUpperCase().startsWith(up) || item.label.toUpperCase().includes(up);
+    });
+
+    // Prioritize exact prefix matches first
+    matches.sort((a, b) => {
+      const aStarts = a.label.toUpperCase().startsWith(up) ? 0 : 1;
+      const bStarts = b.label.toUpperCase().startsWith(up) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+      return a.label.length - b.label.length;
+    });
+
+    if (matches.length === 0 || (matches.length === 1 && matches[0].label.toUpperCase() === up && !force)) {
+      setAcOpen(false);
+      return;
+    }
+
+    const nextItems = matches.slice(0, 10);
+    setAcRange({ start, end: pos });
+    setAcItems(nextItems);
+    setAcIndex(0);
+    setAcPos(computePopupPosition(ta, pos, nextItems.length));
+    setAcOpen(true);
+  };
+
+  useLayoutEffect(() => {
+    if (!acOpen || acItems.length === 0) return;
+    const syncPos = () => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const next = computePopupPosition(ta, acRange.end, acItems.length);
+      setAcPos((prev) =>
+        Math.abs(prev.top - next.top) > 0.5 ||
+        Math.abs(prev.left - next.left) > 0.5 ||
+        prev.maxHeight !== next.maxHeight
+          ? next
+          : prev
+      );
+    };
+    syncPos();
+    window.addEventListener('resize', syncPos);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncPos);
+    vv?.addEventListener('scroll', syncPos);
+    return () => {
+      window.removeEventListener('resize', syncPos);
+      vv?.removeEventListener('resize', syncPos);
+      vv?.removeEventListener('scroll', syncPos);
+    };
+  }, [acOpen, acItems.length, acRange.end, acWidth, computePopupPosition]);
+
+  const acceptAutocomplete = (item: AutocompleteItem) => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const insert = item.insertText ?? item.label;
+    const nextVal = content.slice(0, acRange.start) + insert + content.slice(acRange.end);
+    recordHistory(content, acRange.end, acRange.end, 'discrete');
+    onChange(nextVal);
+    setAcOpen(false);
+    const newCaret = acRange.start + insert.length;
     requestAnimationFrame(() => {
       if (textareaRef.current) {
         textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(newStart, newEnd);
+        textareaRef.current.setSelectionRange(newCaret, newCaret);
         updateCursorMeta(textareaRef.current);
       }
     });
@@ -917,10 +1338,26 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const ta = e.currentTarget;
 
+    // Undo / Redo (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y)
+    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      const lowerKey = e.key.toLowerCase();
+      if (e.code === 'KeyZ' || lowerKey === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) performRedo();
+        else performUndo();
+        return;
+      }
+      if (e.code === 'KeyY' || lowerKey === 'y') {
+        e.preventDefault();
+        performRedo();
+        return;
+      }
+    }
+
     // Command+/ (Mac) or Ctrl+/ (Win/Linux) toggles ; comments
     if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.code === 'Slash' || e.key === '/')) {
       e.preventDefault();
-      toggleLineComments(ta);
+      toggleLineComments();
       return;
     }
 
@@ -986,6 +1423,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
       const nextVal = value.slice(0, start) + insertion + value.slice(end);
       const nextCaret = start + insertion.length;
 
+      recordHistory(value, start, end, 'discrete');
       onChange(nextVal);
       requestAnimationFrame(() => {
         const el = textareaRef.current;
@@ -1002,14 +1440,19 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
       return;
     }
 
-    // Tab indentation when autocomplete is closed
+    // Tab indentation / Shift+Tab outdent when autocomplete is closed
     if (e.key === 'Tab') {
       e.preventDefault();
+      if (e.shiftKey) {
+        deleteTab();
+        return;
+      }
       const value = ta.value;
       const start = ta.selectionStart;
       const end = ta.selectionEnd;
       const spaces = '    ';
       const nextVal = value.slice(0, start) + spaces + value.slice(end);
+      recordHistory(value, start, end, 'discrete');
       onChange(nextVal);
       requestAnimationFrame(() => {
         const el = textareaRef.current;
@@ -1078,7 +1521,14 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                   }}
                 >
                   <span className="flex w-3.5 items-center justify-center">
-                    {hasBp ? (
+                    {hasBp && isExec ? (
+                      <span
+                        className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-500/20 font-bold text-rose-500 ring-1 ring-rose-500/60 leading-none"
+                        style={{ fontSize: `${Math.max(8, gutterFontSize - 2)}px` }}
+                      >
+                        ▶
+                      </span>
+                    ) : hasBp ? (
                       <span className="h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-rose-500/30" />
                     ) : isExec ? (
                       <span className="font-bold text-sky-400">▶</span>
@@ -1246,6 +1696,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                 if (autoIndent.length > 0) {
                   nextValue = nextValue.slice(0, pos) + autoIndent + nextValue.slice(pos);
                   const nextCaret = pos + autoIndent.length;
+                  recordHistory(content, lastSelectionRef.current.start, lastSelectionRef.current.end, 'discrete');
                   lastSelectionRef.current = { start: nextCaret, end: nextCaret };
                   onChange(nextValue);
                   requestAnimationFrame(() => {
@@ -1262,6 +1713,26 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                   });
                   return;
                 }
+              }
+
+              const prevSel = lastSelectionRef.current;
+              const isPasteOrDrop =
+                inputType === 'insertFromPaste' || inputType === 'insertFromDrop';
+              const isDelete =
+                (inputType ? inputType.startsWith('delete') : false) ||
+                nextValue.length < content.length;
+              const deltaLen = nextValue.length - content.length;
+              if (isPasteOrDrop) {
+                recordHistory(content, prevSel.start, prevSel.end, 'discrete');
+              } else if (isDelete) {
+                const simpleDelete = content.length - nextValue.length <= 2;
+                recordHistory(content, prevSel.start, prevSel.end, simpleDelete ? 'delete' : 'discrete');
+              } else if (deltaLen === 1) {
+                const insertedCh = pos > 0 ? nextValue[pos - 1] : '';
+                const isBoundary = insertedCh === '\n' || insertedCh === ' ' || insertedCh === '\t';
+                recordHistory(content, prevSel.start, prevSel.end, 'typing', isBoundary);
+              } else if (nextValue !== content) {
+                recordHistory(content, prevSel.start, prevSel.end, 'discrete');
               }
 
               onChange(nextValue);
@@ -1294,6 +1765,9 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
               handleScroll();
               setAcOpen(false);
             }}
+            onFocus={(e) => {
+              updateCursorMeta(e.currentTarget);
+            }}
             onSelect={(e) => {
               updateCursorMeta(e.currentTarget);
             }}
@@ -1305,7 +1779,11 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
             onScroll={handleScroll}
             onBlur={() => {
               // Delay closing slightly so clicks on popup items register
-              setTimeout(() => setAcOpen(false), 150);
+              setTimeout(() => {
+                if (!isResizingAcRef.current) {
+                  setAcOpen(false);
+                }
+              }, 150);
             }}
             spellCheck={false}
             autoCapitalize="off"
@@ -1327,10 +1805,16 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
           {/* Autocomplete Popup */}
           {acOpen && acItems.length > 0 && (
             <div
-              className="absolute z-30 w-80 overflow-hidden rounded-md border border-[#2C354A] bg-[#141925] shadow-xl"
-              style={{ top: `${acPos.top}px`, left: `${acPos.left}px` }}
+              ref={acPopupRef}
+              className="fixed z-50 flex max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-md border border-[#2C354A] bg-[#141925] shadow-xl"
+              style={{
+                top: `${acPos.top}px`,
+                left: `${acPos.left}px`,
+                width: `${acWidth}px`,
+                maxHeight: `${acPos.maxHeight}px`,
+              }}
             >
-              <div className="max-h-52 overflow-y-auto py-1">
+              <div className="min-h-0 flex-1 max-h-52 overflow-y-auto py-1">
                 {acItems.map((item, idx) => {
                   const selected = idx === acIndex;
                   const badge = kindBadge[item.kind];
@@ -1342,25 +1826,86 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                         e.preventDefault();
                         acceptAutocomplete(item);
                       }}
-                      className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      className={`flex w-full items-center justify-between gap-3 px-2.5 py-1.5 text-left text-xs transition-colors ${
                         selected ? 'bg-sky-500/20 text-slate-100' : 'text-slate-300 hover:bg-white/[0.04]'
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex max-w-[52%] shrink-0 items-center gap-2">
                         <span className={`w-7 shrink-0 font-mono text-[10px] font-semibold ${badge.cls}`}>
                           {badge.text}
                         </span>
                         <span className="truncate font-mono font-medium">{item.label}</span>
                       </div>
-                      <span className="max-w-[165px] truncate text-[11px] text-slate-400">
+                      <span className="min-w-0 truncate text-right text-[11px] text-slate-400">
                         {item.detail}
                       </span>
                     </button>
                   );
                 })}
               </div>
-              <div className="border-t border-[#232A3B] bg-[#0F131C] px-2.5 py-1 text-[10px] text-slate-500">
-                Tab / Enter — вставить · Esc — закрыть
+              <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#232A3B] bg-[#0F131C] pl-2.5 pr-1 py-1 text-[10px] text-slate-500">
+                <span className="truncate">Tab / Enter — вставить · Esc — закрыть</span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onDoubleClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setAcWidth(DEFAULT_AC_WIDTH);
+                  }}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    isResizingAcRef.current = true;
+                    const startX = e.clientX;
+                    const startW =
+                      acPopupRef.current?.getBoundingClientRect().width ?? acWidthRef.current;
+
+                    const onMove = (ev: PointerEvent) => {
+                      const nextW = Math.min(
+                        MAX_AC_WIDTH,
+                        Math.max(MIN_AC_WIDTH, Math.round(startW + (ev.clientX - startX)))
+                      );
+                      setAcWidth(nextW);
+                    };
+
+                    const onUp = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                      window.removeEventListener('pointercancel', onUp);
+                      isResizingAcRef.current = false;
+                      const ta = textareaRef.current;
+                      if (ta && document.activeElement !== ta) {
+                        ta.focus({ preventScroll: true });
+                        ta.setSelectionRange(
+                          lastSelectionRef.current.start,
+                          lastSelectionRef.current.end
+                        );
+                      }
+                    };
+
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                    window.addEventListener('pointercancel', onUp);
+                  }}
+                  aria-label="Изменить ширину окна подсказки"
+                  title="Потяните, чтобы изменить ширину (двойной клик — сбросить)"
+                  className="flex h-4 w-5 shrink-0 cursor-ew-resize items-end justify-end rounded p-0.5 text-slate-400 transition-colors hover:text-sky-300 touch-none select-none"
+                >
+                  <svg
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                    className="h-3 w-3"
+                  >
+                    <path d="M10.5 3.5L3.5 10.5" />
+                    <path d="M10.5 7.5L7.5 10.5" />
+                  </svg>
+                </button>
               </div>
             </div>
           )}
@@ -1370,7 +1915,6 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
       {/* Clean subtle editor status bar (cursor + code zoom controls) */}
       <div className="flex items-center justify-between gap-2 border-t border-[#232A3B] bg-[#0F131C] px-3 py-1 text-[11px] text-slate-400 font-mono tabular-nums">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="truncate">{filePath}</span>
           <span className="shrink-0">
             Ln {cursorLine}, Col {cursorCol}
           </span>

@@ -1,7 +1,23 @@
 import React, { useEffect } from 'react';
-import { Download, HelpCircle, Settings, Upload, X, Zap } from 'lucide-react';
+import {
+  Download,
+  HelpCircle,
+  Keyboard,
+  Minus,
+  Plus,
+  RotateCcw,
+  Settings,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react';
 import { PROJECT_TEMPLATES } from '../fs/defaultProject';
-import { BootMode, OptimizationSettings } from '../types/ide';
+import {
+  BootMode,
+  DEFAULT_VIRTUAL_KEYPAD_SETTINGS,
+  OptimizationSettings,
+  VirtualKeypadSettings,
+} from '../types/ide';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProjectModalProps {
@@ -28,6 +44,9 @@ interface ProjectModalProps {
   onChangeSwapBottomPanes: (swapped: boolean) => void;
   optimizations: OptimizationSettings;
   onChangeOptimization: (key: keyof OptimizationSettings, enabled: boolean) => void;
+  virtualKeypad: VirtualKeypadSettings;
+  onChangeVirtualKeypad: (patch: Partial<VirtualKeypadSettings>) => void;
+  onResetVirtualKeypad: () => void;
   onOpenHelp: () => void;
 }
 
@@ -92,6 +111,9 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
   onChangeSwapBottomPanes,
   optimizations,
   onChangeOptimization,
+  virtualKeypad,
+  onChangeVirtualKeypad,
+  onResetVirtualKeypad,
   onOpenHelp,
 }) => {
   useEffect(() => {
@@ -352,6 +374,149 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          {/* Virtual Input Settings Block */}
+          <div className="space-y-2.5 rounded-md border border-[#232A3B] bg-[#0B0E14] p-3">
+            <div className="flex items-center justify-between gap-2 pb-0.5">
+              <div className="flex items-center gap-1.5">
+                <Keyboard className="h-3.5 w-3.5 text-sky-400" />
+                <span className="text-xs font-semibold text-slate-200">Virtual input</span>
+              </div>
+              <span className="text-[11px] text-slate-500">быстрая клавиатура</span>
+            </div>
+
+            <label
+              htmlFor="zxstudio-float-keys"
+              className="flex cursor-pointer items-start gap-2.5 rounded border border-transparent px-1.5 py-1 transition-colors hover:border-[#232A3B] hover:bg-white/[0.02]"
+            >
+              <input
+                id="zxstudio-float-keys"
+                type="checkbox"
+                checked={virtualKeypad.floatKeys}
+                onChange={(e) => onChangeVirtualKeypad({ floatKeys: e.target.checked })}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-sky-500"
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-xs font-medium text-slate-200">Float keys</span>
+                <span className="text-[11px] leading-snug text-slate-400">
+                  Кнопки идут сплошным потоком от левого края и переносятся на новую строку по ширине панели
+                </span>
+              </span>
+            </label>
+
+            <div className="space-y-2.5 border-t border-[#232A3B] pt-2.5">
+              {(
+                [
+                  {
+                    key: 'buttonWidth',
+                    id: 'zxstudio-vk-width',
+                    label: 'Ширина кнопок',
+                    min: 26,
+                    max: 76,
+                    step: 2,
+                    value: virtualKeypad.buttonWidth,
+                  },
+                  {
+                    key: 'buttonHeight',
+                    id: 'zxstudio-vk-height',
+                    label: 'Высота кнопок',
+                    min: 24,
+                    max: 60,
+                    step: 2,
+                    value: virtualKeypad.buttonHeight,
+                  },
+                  {
+                    key: 'fontSize',
+                    id: 'zxstudio-vk-font',
+                    label: 'Размер шрифта',
+                    min: 10,
+                    max: 24,
+                    step: 1,
+                    value: virtualKeypad.fontSize,
+                  },
+                  {
+                    key: 'keyGap',
+                    id: 'zxstudio-vk-gap',
+                    label: 'Расстояние между кнопками',
+                    min: 0,
+                    max: 16,
+                    step: 1,
+                    value: virtualKeypad.keyGap,
+                  },
+                ] as const
+              ).map((item) => {
+                const clamp = (v: number) => Math.min(item.max, Math.max(item.min, v));
+                return (
+                  <div key={item.key} className="space-y-1 px-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor={item.id} className="text-xs font-medium text-slate-300">
+                        {item.label}
+                      </label>
+                      <span className="font-mono text-[11px] text-sky-300 tabular-nums">
+                        {item.value} px
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeVirtualKeypad({ [item.key]: clamp(item.value - item.step) })
+                        }
+                        disabled={item.value <= item.min}
+                        aria-label={`Уменьшить: ${item.label}`}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[#2C354A] bg-[#121620] text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-200 disabled:pointer-events-none disabled:opacity-35 cursor-pointer"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <input
+                        id={item.id}
+                        type="range"
+                        min={item.min}
+                        max={item.max}
+                        step={item.step}
+                        value={item.value}
+                        onChange={(e) =>
+                          onChangeVirtualKeypad({ [item.key]: clamp(Number(e.target.value)) })
+                        }
+                        className="h-1.5 w-full cursor-pointer accent-sky-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeVirtualKeypad({ [item.key]: clamp(item.value + item.step) })
+                        }
+                        disabled={item.value >= item.max}
+                        aria-label={`Увеличить: ${item.label}`}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[#2C354A] bg-[#121620] text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-200 disabled:pointer-events-none disabled:opacity-35 cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {(() => {
+              const isDefault =
+                virtualKeypad.floatKeys === DEFAULT_VIRTUAL_KEYPAD_SETTINGS.floatKeys &&
+                virtualKeypad.buttonWidth === DEFAULT_VIRTUAL_KEYPAD_SETTINGS.buttonWidth &&
+                virtualKeypad.buttonHeight === DEFAULT_VIRTUAL_KEYPAD_SETTINGS.buttonHeight &&
+                virtualKeypad.fontSize === DEFAULT_VIRTUAL_KEYPAD_SETTINGS.fontSize &&
+                virtualKeypad.keyGap === DEFAULT_VIRTUAL_KEYPAD_SETTINGS.keyGap;
+              return (
+                <button
+                  type="button"
+                  onClick={onResetVirtualKeypad}
+                  disabled={isDefault}
+                  className="flex w-full items-center justify-center gap-1.5 rounded border border-[#2C354A] bg-[#121620] px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-sky-500/50 hover:text-sky-200 disabled:pointer-events-none disabled:opacity-40 cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3 text-sky-400" />
+                  <span>Сбросить по дефолту</span>
+                </button>
+              );
+            })()}
           </div>
 
           {/* Install PWA */}

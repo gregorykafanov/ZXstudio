@@ -128,3 +128,20 @@ export const DEFAULT_OPTIMIZATIONS: OptimizationSettings = {
   pauseWhenHidden: false,
   disableBackdropBlur: false,
 };
+
+export interface VirtualKeypadSettings {
+  floatKeys: boolean;
+  buttonWidth: number;
+  buttonHeight: number;
+  fontSize: number;
+  keyGap: number;
+}
+
+export const DEFAULT_VIRTUAL_KEYPAD_SETTINGS: VirtualKeypadSettings = {
+  floatKeys: false,
+  buttonWidth: 38,
+  buttonHeight: 36,
+  fontSize: 14,
+  keyGap: 6,
+};
+

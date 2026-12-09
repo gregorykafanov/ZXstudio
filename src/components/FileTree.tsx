@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -9,6 +9,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  MoreVertical,
   Pencil,
   RotateCcw,
   Trash2,
@@ -56,6 +57,57 @@ export const FileTree: React.FC<FileTreeProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [trashOpen, setTrashOpen] = useState(false);
+  const [menuState, setMenuState] = useState<{
+    nodeId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuState) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (menuRef.current && target && menuRef.current.contains(target)) return;
+      if (target?.closest('[data-filetree-menu-trigger="true"]')) return;
+      setMenuState(null);
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuState(null);
+    };
+    const handleScroll = () => setMenuState(null);
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [menuState]);
+
+  const openNodeMenu = (nodeId: string, buttonEl: HTMLButtonElement) => {
+    if (menuState?.nodeId === nodeId) {
+      setMenuState(null);
+      return;
+    }
+    const rect = buttonEl.getBoundingClientRect();
+    const targetNode = nodes.find((n) => n.id === nodeId);
+    const menuWidth = 176;
+    const menuEstHeight = targetNode?.type === 'folder' ? 164 : 84;
+    const left = Math.max(
+      8,
+      Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)
+    );
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top =
+      spaceBelow >= menuEstHeight + 8
+        ? rect.bottom + 4
+        : Math.max(8, rect.top - menuEstHeight - 4);
+    setMenuState({ nodeId, top, left });
+  };
+
+  const menuNode = menuState ? nodes.find((n) => n.id === menuState.nodeId) ?? null : null;
 
   const lastDeletedEntry = lastDeletedId
     ? deletedEntries.find((entry) => entry.id === lastDeletedId) ?? null
@@ -175,65 +227,26 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     )}
                   </div>
 
-                  <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
-                    {isFolder && (
-                      <>
-                        <button
-                          type="button"
-                          title="Новый файл в папке"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!node.isOpen) onToggleFolder(node.id);
-                            setCreating({ parentId: node.id, type: 'file' });
-                            setDraftName('');
-                          }}
-                          className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-slate-100"
-                        >
-                          <FilePlus className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Новая подпапка"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!node.isOpen) onToggleFolder(node.id);
-                            setCreating({ parentId: node.id, type: 'folder' });
-                            setDraftName('');
-                          }}
-                          className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-slate-100"
-                        >
-                          <FolderPlus className="h-3 w-3" />
-                        </button>
-                      </>
-                    )}
-                    {!isMain && (
-                      <>
-                        <button
-                          type="button"
-                          title="Переименовать"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRenamingId(node.id);
-                            setRenameDraft(node.name);
-                          }}
-                          className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-slate-100"
-                        >
-                          <Pencil className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Удалить"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteNode(node.id);
-                          }}
-                          className="rounded p-0.5 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </>
-                    )}
-                  </div>
+                  {(isFolder || !isMain) && (
+                    <button
+                      type="button"
+                      data-filetree-menu-trigger="true"
+                      title="Действия"
+                      aria-label={`Действия для ${node.name}`}
+                      aria-expanded={menuState?.nodeId === node.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openNodeMenu(node.id, e.currentTarget);
+                      }}
+                      className={`shrink-0 rounded p-1 transition-colors cursor-pointer ${
+                        menuState?.nodeId === node.id
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'text-slate-400 hover:bg-white/[0.08] hover:text-slate-100'
+                      }`}
+                    >
+                      <MoreVertical className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -277,7 +290,6 @@ export const FileTree: React.FC<FileTreeProps> = ({
           title="Скрыть панель «Проект»"
           className="group flex items-center gap-1 rounded px-1 py-0.5 -ml-1 text-xs font-semibold tracking-wide text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-sky-300 cursor-pointer"
         >
-          <span>Проект</span>
           <ChevronLeft className="h-3 w-3 text-slate-500 transition-colors group-hover:text-sky-300" />
         </button>
         <div className="flex items-center gap-1">
@@ -434,6 +446,81 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 );
               })}
             </div>
+          )}
+        </div>
+      )}
+
+      {menuState && menuNode && (
+        <div
+          ref={menuRef}
+          role="menu"
+          style={{ top: `${menuState.top}px`, left: `${menuState.left}px` }}
+          className="fixed z-50 w-44 overflow-hidden rounded-md border border-[#2C354A] bg-[#121620] py-1 shadow-xl"
+        >
+          {menuNode.type === 'folder' && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetId = menuNode.id;
+                  if (!menuNode.isOpen) onToggleFolder(targetId);
+                  setCreating({ parentId: targetId, type: 'file' });
+                  setDraftName('');
+                  setMenuState(null);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-200 transition-colors hover:bg-white/[0.06] cursor-pointer"
+              >
+                <FilePlus className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                <span>Новый файл</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetId = menuNode.id;
+                  if (!menuNode.isOpen) onToggleFolder(targetId);
+                  setCreating({ parentId: targetId, type: 'folder' });
+                  setDraftName('');
+                  setMenuState(null);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-200 transition-colors hover:bg-white/[0.06] cursor-pointer"
+              >
+                <FolderPlus className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span>Новая папка</span>
+              </button>
+              <div className="my-1 border-t border-[#232A3B]" />
+            </>
+          )}
+          {!(menuNode.parentId === null && menuNode.name === 'main.asm') && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setRenamingId(menuNode.id);
+                  setRenameDraft(menuNode.name);
+                  setMenuState(null);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-200 transition-colors hover:bg-white/[0.06] cursor-pointer"
+              >
+                <Pencil className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span>Переименовать</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const idToDelete = menuNode.id;
+                  setMenuState(null);
+                  onDeleteNode(idToDelete);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-rose-400 transition-colors hover:bg-rose-500/15 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                <span>Удалить</span>
+              </button>
+            </>
           )}
         </div>
       )}

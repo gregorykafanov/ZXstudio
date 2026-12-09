@@ -5,12 +5,19 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Copy,
+  IndentDecrease,
   Info,
   Keyboard,
+  MessageSquareCode,
   Terminal,
   Trash2,
 } from 'lucide-react';
-import { CompileDiagnostic, ConsoleEntry } from '../types/ide';
+import {
+  CompileDiagnostic,
+  ConsoleEntry,
+  DEFAULT_VIRTUAL_KEYPAD_SETTINGS,
+  VirtualKeypadSettings,
+} from '../types/ide';
 
 interface ConsolePanelProps {
   logs: ConsoleEntry[];
@@ -21,6 +28,9 @@ interface ConsolePanelProps {
   onInsertText?: (text: string) => void;
   onCopySelection?: () => Promise<boolean>;
   onPasteAtCursor?: () => Promise<'ok' | 'empty' | 'denied'>;
+  onDeleteTab?: () => void;
+  onToggleCommentBlock?: () => void;
+  keypadSettings?: VirtualKeypadSettings;
 }
 
 const DIGIT_KEYS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -48,6 +58,9 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   onInsertText,
   onCopySelection,
   onPasteAtCursor,
+  onDeleteTab,
+  onToggleCommentBlock,
+  keypadSettings = DEFAULT_VIRTUAL_KEYPAD_SETTINGS,
 }) => {
   const [tab, setTab] = useState<'log' | 'errors' | 'symbols'>('log');
   const [symbolFilter, setSymbolFilter] = useState('');
@@ -193,115 +206,385 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
 
       <div className="flex-1 overflow-y-auto px-3 py-1.5 font-mono text-[12px] tabular-nums">
         {showKeypad && onInsertText ? (
-          <div className="mx-auto flex h-full w-full max-w-[560px] flex-col justify-center gap-1.5 select-none">
-            {/* Row 1: Digits 0..9 */}
-            <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-10">
-              {DIGIT_KEYS.map((digit) => (
+          (() => {
+            const { floatKeys, buttonWidth, buttonHeight, fontSize, keyGap } = keypadSettings;
+            const widthScale = buttonWidth / DEFAULT_VIRTUAL_KEYPAD_SETTINGS.buttonWidth;
+            const fontScale = fontSize / DEFAULT_VIRTUAL_KEYPAD_SETTINGS.fontSize;
+            const actionScale = Math.max(widthScale, fontScale);
+            const actionFontSize = Math.max(9, Math.round(fontSize * (12 / 14)));
+            const iconSize = fontSize;
+            const digitPadX = Math.max(4, Math.round(10 * widthScale));
+            const floatTabPadX = Math.max(6, Math.round(14 * widthScale));
+            const floatActionPadX = Math.max(6, Math.round(12 * widthScale));
+            const gridMaxWidth = Math.round(560 * widthScale);
+            const iconStyle = { width: `${iconSize}px`, height: `${iconSize}px` };
+
+            return floatKeys ? (
+              <div
+                className="flex w-full flex-wrap items-start content-start pt-0.5 select-none"
+                style={{ gap: `${keyGap}px` }}
+              >
+                {DIGIT_KEYS.map((digit) => (
+                  <button
+                    key={digit}
+                    type="button"
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onInsertText(digit)}
+                    aria-label={`Вставить цифру ${digit}`}
+                    style={{
+                      height: `${buttonHeight}px`,
+                      minWidth: `${buttonWidth}px`,
+                      paddingInline: `${digitPadX}px`,
+                      fontSize: `${fontSize}px`,
+                    }}
+                    className="flex items-center justify-center rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer"
+                  >
+                    {digit}
+                  </button>
+                ))}
+
+                {SYMBOL_KEYS.map((keyItem) => (
+                  <button
+                    key={keyItem.label}
+                    type="button"
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onInsertText(keyItem.value)}
+                    title={keyItem.title}
+                    aria-label={keyItem.title}
+                    style={{
+                      height: `${buttonHeight}px`,
+                      minWidth: `${buttonWidth}px`,
+                      paddingInline: `${digitPadX}px`,
+                      fontSize: `${fontSize}px`,
+                    }}
+                    className="flex items-center justify-center rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer"
+                  >
+                    {keyItem.label}
+                  </button>
+                ))}
+
                 <button
-                  key={digit}
                   type="button"
                   tabIndex={-1}
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => onInsertText(digit)}
-                  aria-label={`Вставить цифру ${digit}`}
-                  className="flex h-9 items-center justify-center rounded-md border border-[#2C354A] bg-[#0B0E14] text-sm font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer"
+                  onClick={() => onInsertText('\t')}
+                  title="Табуляция (4 пробела)"
+                  aria-label="Табуляция (4 пробела)"
+                  style={{
+                    height: `${buttonHeight}px`,
+                    minWidth:
+                      buttonWidth === DEFAULT_VIRTUAL_KEYPAD_SETTINGS.buttonWidth
+                        ? undefined
+                        : `${Math.round(52 * widthScale)}px`,
+                    paddingInline: `${floatTabPadX}px`,
+                    fontSize: `${actionFontSize}px`,
+                  }}
+                  className="flex items-center justify-center rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer whitespace-nowrap"
                 >
-                  {digit}
+                  Tab
                 </button>
-              ))}
-            </div>
 
-            {/* Row 2: Arithmetic & ASM punctuation */}
-            <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-11">
-              {SYMBOL_KEYS.map((keyItem) => (
                 <button
-                  key={keyItem.label}
                   type="button"
                   tabIndex={-1}
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => onInsertText(keyItem.value)}
-                  title={keyItem.title}
-                  aria-label={keyItem.title}
-                  className="flex h-9 items-center justify-center rounded-md border border-[#2C354A] bg-[#0B0E14] text-sm font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer"
+                  onClick={() => onDeleteTab?.()}
+                  title="Удалить табуляцию / уменьшить отступ"
+                  aria-label="Удалить табуляцию / уменьшить отступ"
+                  style={{
+                    height: `${buttonHeight}px`,
+                    minWidth:
+                      buttonWidth === DEFAULT_VIRTUAL_KEYPAD_SETTINGS.buttonWidth
+                        ? undefined
+                        : `${Math.round(76 * widthScale)}px`,
+                    paddingInline: `${floatActionPadX}px`,
+                    fontSize: `${actionFontSize}px`,
+                  }}
+                  className="flex items-center justify-center gap-1.5 rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer whitespace-nowrap"
                 >
-                  {keyItem.label}
+                  <IndentDecrease className="shrink-0 text-sky-400" style={iconStyle} />
+                  <span>Del Tab</span>
                 </button>
-              ))}
-            </div>
 
-            {/* Row 3: Tab, Copy, Paste */}
-            <div className="grid grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onInsertText('\t')}
-                title="Табуляция (4 пробела)"
-                aria-label="Табуляция (4 пробела)"
-                className="flex h-9 items-center justify-center rounded-md border border-[#2C354A] bg-[#0B0E14] text-xs font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer"
-              >
-                Tab
-              </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => onToggleCommentBlock?.()}
+                  title="Закомментировать / раскомментировать выделенный блок или строку (; )"
+                  aria-label="Закомментировать или раскомментировать блок"
+                  style={{
+                    height: `${buttonHeight}px`,
+                    minWidth:
+                      buttonWidth === DEFAULT_VIRTUAL_KEYPAD_SETTINGS.buttonWidth
+                        ? undefined
+                        : `${Math.round(118 * widthScale)}px`,
+                    paddingInline: `${floatActionPadX}px`,
+                    fontSize: `${actionFontSize}px`,
+                  }}
+                  className="flex items-center justify-center gap-1.5 rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer whitespace-nowrap"
+                >
+                  <MessageSquareCode className="shrink-0 text-sky-400" style={iconStyle} />
+                  <span>Comment Block</span>
+                </button>
 
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={handleCopyClick}
-                title="Копировать выделенный текст в буфер"
-                aria-label="Копировать выделенный текст"
-                className={`flex h-9 items-center justify-center gap-1.5 rounded-md border border-[#2C354A] bg-[#0B0E14] text-xs font-semibold transition-colors hover:border-sky-500/50 active:bg-sky-500/20 cursor-pointer ${
-                  copyFeedback === 'copied'
-                    ? 'text-emerald-300'
-                    : copyFeedback === 'empty'
-                      ? 'text-amber-300'
-                      : 'text-slate-100 hover:text-sky-200'
-                }`}
-              >
-                {copyFeedback === 'copied' ? (
-                  <Check className="h-3.5 w-3.5 shrink-0" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                )}
-                <span>
-                  {copyFeedback === 'copied'
-                    ? 'Copied'
-                    : copyFeedback === 'empty'
-                      ? 'Нет выд.'
-                      : 'Copy'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleCopyClick}
+                  title="Копировать выделенный текст в буфер"
+                  aria-label="Копировать выделенный текст"
+                  style={{
+                    height: `${buttonHeight}px`,
+                    minWidth:
+                      buttonWidth === DEFAULT_VIRTUAL_KEYPAD_SETTINGS.buttonWidth
+                        ? undefined
+                        : `${Math.round(66 * widthScale)}px`,
+                    paddingInline: `${floatActionPadX}px`,
+                    fontSize: `${actionFontSize}px`,
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold transition-colors hover:border-sky-500/50 active:bg-sky-500/20 cursor-pointer whitespace-nowrap ${
+                    copyFeedback === 'copied'
+                      ? 'text-emerald-300'
+                      : copyFeedback === 'empty'
+                        ? 'text-amber-300'
+                        : 'text-slate-100 hover:text-sky-200'
+                  }`}
+                >
+                  {copyFeedback === 'copied' ? (
+                    <Check className="shrink-0" style={iconStyle} />
+                  ) : (
+                    <Copy className="shrink-0 text-sky-400" style={iconStyle} />
+                  )}
+                  <span>
+                    {copyFeedback === 'copied'
+                      ? 'Copied'
+                      : copyFeedback === 'empty'
+                        ? 'Нет выд.'
+                        : 'Copy'}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={handlePasteClick}
-                title="Вставить из буфера обмена в позицию курсора"
-                aria-label="Вставить из буфера обмена"
-                className={`flex h-9 items-center justify-center gap-1.5 rounded-md border border-[#2C354A] bg-[#0B0E14] text-xs font-semibold transition-colors hover:border-sky-500/50 active:bg-sky-500/20 cursor-pointer ${
-                  pasteFeedback === 'pasted'
-                    ? 'text-emerald-300'
-                    : pasteFeedback === 'denied'
-                      ? 'text-amber-300'
-                      : 'text-slate-100 hover:text-sky-200'
-                }`}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handlePasteClick}
+                  title="Вставить из буфера обмена в позицию курсора"
+                  aria-label="Вставить из буфера обмена"
+                  style={{
+                    height: `${buttonHeight}px`,
+                    minWidth:
+                      buttonWidth === DEFAULT_VIRTUAL_KEYPAD_SETTINGS.buttonWidth
+                        ? undefined
+                        : `${Math.round(68 * widthScale)}px`,
+                    paddingInline: `${floatActionPadX}px`,
+                    fontSize: `${actionFontSize}px`,
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold transition-colors hover:border-sky-500/50 active:bg-sky-500/20 cursor-pointer whitespace-nowrap ${
+                    pasteFeedback === 'pasted'
+                      ? 'text-emerald-300'
+                      : pasteFeedback === 'denied'
+                        ? 'text-amber-300'
+                        : 'text-slate-100 hover:text-sky-200'
+                  }`}
+                >
+                  {pasteFeedback === 'pasted' ? (
+                    <Check className="shrink-0" style={iconStyle} />
+                  ) : (
+                    <ClipboardPaste className="shrink-0 text-sky-400" style={iconStyle} />
+                  )}
+                  <span>
+                    {pasteFeedback === 'pasted'
+                      ? 'Pasted'
+                      : pasteFeedback === 'denied'
+                        ? 'Нет прав'
+                        : 'Paste'}
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <div
+                className="mx-auto flex w-full flex-col justify-start pt-0.5 select-none"
+                style={{ maxWidth: `${gridMaxWidth}px`, gap: `${keyGap}px` }}
               >
-                {pasteFeedback === 'pasted' ? (
-                  <Check className="h-3.5 w-3.5 shrink-0" />
-                ) : (
-                  <ClipboardPaste className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                )}
-                <span>
-                  {pasteFeedback === 'pasted'
-                    ? 'Pasted'
-                    : pasteFeedback === 'denied'
-                      ? 'Нет прав'
-                      : 'Paste'}
-                </span>
-              </button>
-            </div>
-          </div>
+                {/* Row 1: Digits 0..9 */}
+                <div
+                  className="grid grid-cols-5 sm:grid-cols-10"
+                  style={{ gap: `${keyGap}px` }}
+                >
+                  {DIGIT_KEYS.map((digit) => (
+                    <button
+                      key={digit}
+                      type="button"
+                      tabIndex={-1}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => onInsertText(digit)}
+                      aria-label={`Вставить цифру ${digit}`}
+                      style={{ height: `${buttonHeight}px`, fontSize: `${fontSize}px` }}
+                      className="flex items-center justify-center rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer"
+                    >
+                      {digit}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Row 2: Arithmetic & ASM punctuation */}
+                <div
+                  className="grid grid-cols-6 sm:grid-cols-11"
+                  style={{ gap: `${keyGap}px` }}
+                >
+                  {SYMBOL_KEYS.map((keyItem) => (
+                    <button
+                      key={keyItem.label}
+                      type="button"
+                      tabIndex={-1}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => onInsertText(keyItem.value)}
+                      title={keyItem.title}
+                      aria-label={keyItem.title}
+                      style={{ height: `${buttonHeight}px`, fontSize: `${fontSize}px` }}
+                      className="flex items-center justify-center rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer"
+                    >
+                      {keyItem.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Row 3: Tab, Del Tab, Comment Block, Copy, Paste */}
+                <div className="flex flex-wrap" style={{ gap: `${keyGap}px` }}>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onInsertText('\t')}
+                    title="Табуляция (4 пробела)"
+                    aria-label="Табуляция (4 пробела)"
+                    style={{
+                      height: `${buttonHeight}px`,
+                      minWidth: `${Math.round(56 * actionScale)}px`,
+                      paddingInline: `${Math.max(4, Math.round(8 * widthScale))}px`,
+                      fontSize: `${actionFontSize}px`,
+                    }}
+                    className="flex flex-1 items-center justify-center rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer whitespace-nowrap"
+                  >
+                    Tab
+                  </button>
+
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onDeleteTab?.()}
+                    title="Удалить табуляцию / уменьшить отступ"
+                    aria-label="Удалить табуляцию / уменьшить отступ"
+                    style={{
+                      height: `${buttonHeight}px`,
+                      minWidth: `${Math.round(76 * actionScale)}px`,
+                      paddingInline: `${Math.max(4, Math.round(8 * widthScale))}px`,
+                      fontSize: `${actionFontSize}px`,
+                    }}
+                    className="flex flex-1 items-center justify-center gap-1 rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer whitespace-nowrap"
+                  >
+                    <IndentDecrease className="shrink-0 text-sky-400" style={iconStyle} />
+                    <span>Del Tab</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => onToggleCommentBlock?.()}
+                    title="Закомментировать / раскомментировать выделенный блок или строку (; )"
+                    aria-label="Закомментировать или раскомментировать блок"
+                    style={{
+                      height: `${buttonHeight}px`,
+                      minWidth: `${Math.round(118 * actionScale)}px`,
+                      paddingInline: `${Math.max(5, Math.round(10 * widthScale))}px`,
+                      fontSize: `${actionFontSize}px`,
+                    }}
+                    className="flex flex-[1.35] items-center justify-center gap-1 rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold text-slate-100 transition-colors hover:border-sky-500/50 hover:text-sky-200 active:bg-sky-500/20 cursor-pointer whitespace-nowrap"
+                  >
+                    <MessageSquareCode className="shrink-0 text-sky-400" style={iconStyle} />
+                    <span>Comment Block</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleCopyClick}
+                    title="Копировать выделенный текст в буфер"
+                    aria-label="Копировать выделенный текст"
+                    style={{
+                      height: `${buttonHeight}px`,
+                      minWidth: `${Math.round(66 * actionScale)}px`,
+                      paddingInline: `${Math.max(4, Math.round(8 * widthScale))}px`,
+                      fontSize: `${actionFontSize}px`,
+                    }}
+                    className={`flex flex-1 items-center justify-center gap-1 rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold transition-colors hover:border-sky-500/50 active:bg-sky-500/20 cursor-pointer whitespace-nowrap ${
+                      copyFeedback === 'copied'
+                        ? 'text-emerald-300'
+                        : copyFeedback === 'empty'
+                          ? 'text-amber-300'
+                          : 'text-slate-100 hover:text-sky-200'
+                    }`}
+                  >
+                    {copyFeedback === 'copied' ? (
+                      <Check className="shrink-0" style={iconStyle} />
+                    ) : (
+                      <Copy className="shrink-0 text-sky-400" style={iconStyle} />
+                    )}
+                    <span>
+                      {copyFeedback === 'copied'
+                        ? 'Copied'
+                        : copyFeedback === 'empty'
+                          ? 'Нет выд.'
+                          : 'Copy'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handlePasteClick}
+                    title="Вставить из буфера обмена в позицию курсора"
+                    aria-label="Вставить из буфера обмена"
+                    style={{
+                      height: `${buttonHeight}px`,
+                      minWidth: `${Math.round(68 * actionScale)}px`,
+                      paddingInline: `${Math.max(4, Math.round(8 * widthScale))}px`,
+                      fontSize: `${actionFontSize}px`,
+                    }}
+                    className={`flex flex-1 items-center justify-center gap-1 rounded-md border border-[#2C354A] bg-[#0B0E14] font-semibold transition-colors hover:border-sky-500/50 active:bg-sky-500/20 cursor-pointer whitespace-nowrap ${
+                      pasteFeedback === 'pasted'
+                        ? 'text-emerald-300'
+                        : pasteFeedback === 'denied'
+                          ? 'text-amber-300'
+                          : 'text-slate-100 hover:text-sky-200'
+                    }`}
+                  >
+                    {pasteFeedback === 'pasted' ? (
+                      <Check className="shrink-0" style={iconStyle} />
+                    ) : (
+                      <ClipboardPaste className="shrink-0 text-sky-400" style={iconStyle} />
+                    )}
+                    <span>
+                      {pasteFeedback === 'pasted'
+                        ? 'Pasted'
+                        : pasteFeedback === 'denied'
+                          ? 'Нет прав'
+                          : 'Paste'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()
         ) : (
           <>
             {tab === 'log' && (
