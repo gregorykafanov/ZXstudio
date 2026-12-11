@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignJustify,
   ArrowRight,
   ArrowUpFromLine,
   Binary,
@@ -46,7 +47,13 @@ import {
   VirtualKeypadSettings,
 } from './types/ide';
 import { assembleProject } from './z80/assembler';
-import { SpectrumMachine, TSTATES_PER_FRAME } from './z80/spectrum';
+import { BasicSourceMap, BasicStatementLoc, compileBasicSource } from './z80/basic';
+import {
+  SpectrumMachine,
+  TSTATES_PER_FRAME,
+  ZX_ROM_BASIC_STMT,
+  ZX_ROM_MAIN_4,
+} from './z80/spectrum';
 
 const STORAGE_KEY_NODES = 'zxstudio_project_nodes_v1';
 const STORAGE_KEY_BPS = 'zxstudio_breakpoints_v1';
@@ -65,6 +72,7 @@ const STORAGE_KEY_SWAP_BOTTOM_PANES = 'zxstudio_swap_bottom_panes_v2';
 const STORAGE_KEY_OPTIMIZATIONS = 'zxstudio_optimizations_v1';
 const STORAGE_KEY_FLOAT_KEYS = 'zxstudio_float_keys_v1';
 const STORAGE_KEY_VIRTUAL_KEYPAD = 'zxstudio_virtual_keypad_v1';
+const STORAGE_KEY_BASIC_STEP_MODE = 'zxstudio_basic_step_mode_v1';
 
 interface SavedWorkspace {
   projectName: string;
@@ -722,7 +730,35 @@ export default function App() {
   // Refs used inside RAF loop
   const assemblyRef = useRef<AssemblyResult | null>(null);
   assemblyRef.current = assembly;
+  const [basicSourceMap, setBasicSourceMap] = useState<BasicSourceMap | null>(null);
+  const basicSourceMapRef = useRef<BasicSourceMap | null>(null);
+  basicSourceMapRef.current = basicSourceMap;
+  const [basicStepMode, setBasicStepMode] = useState<'statement' | 'line'>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_BASIC_STEP_MODE);
+      if (saved === 'line' || saved === 'statement') return saved;
+    } catch {
+      // ignore
+    }
+    return 'statement';
+  });
+  const basicStepModeRef = useRef<'statement' | 'line'>(basicStepMode);
+  basicStepModeRef.current = basicStepMode;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_BASIC_STEP_MODE, basicStepMode);
+    } catch {
+      // ignore
+    }
+  }, [basicStepMode]);
+
+  const basicBytesRef = useRef<Uint8Array | null>(null);
+  const buildTargetKindRef = useRef<'asm' | 'basic' | null>(null);
   const bpAddrSetRef = useRef<Set<number>>(new Set());
+  const bpBasicLineSetRef = useRef<Set<number>>(new Set());
+  const suppressedBasicBpLineRef = useRef<number | null>(null);
+  const lastBasicSubppcRef = useRef<number>(0);
   const flashCounterRef = useRef(0);
   const uiSyncCounterRef = useRef(0);
 
@@ -761,6 +797,12 @@ export default function App() {
 
   // Live symbol scanner for autocomplete & Cmd+Click go-to-definition across all project files
   const projectSymbols = useMemo(() => {
+    const mainFile = symbolScanNodes.find(
+      (n) => n.type === 'file' && n.parentId === null && n.name === 'main.asm'
+    );
+    if (mainFile?.disabled) {
+      return [];
+    }
     const list: {
       name: string;
       kind: 'label' | 'constant';
@@ -769,7 +811,7 @@ export default function App() {
       scope?: string;
     }[] = [];
     for (const n of symbolScanNodes) {
-      if (n.type !== 'file' || !n.content || /\.(txt|md)(?:$|\.)/i.test(n.name)) continue;
+      if (n.type !== 'file' || !n.content || /\.(txt|md|bas)(?:$|\.)/i.test(n.name)) continue;
       const fp = filePathById.get(n.id) || n.name;
       const lines = n.content.split(/\r?\n/);
       let curScope = '';
@@ -804,20 +846,28 @@ export default function App() {
     return list;
   }, [symbolScanNodes, filePathById]);
 
-  // Recompute breakpoint addresses whenever breakpoints or assembly change
+  // Recompute breakpoint addresses & BASIC lines whenever breakpoints or build maps change
   useEffect(() => {
-    const set = new Set<number>();
-    if (assembly) {
-      for (const bp of breakpoints) {
-        if (!bp.enabled) continue;
+    const addrSet = new Set<number>();
+    const basicSet = new Set<number>();
+    for (const bp of breakpoints) {
+      if (!bp.enabled) continue;
+      if (assembly) {
         const addr = assembly.lineToAddress.get(`${bp.filePath}:${bp.line}`);
         if (addr !== undefined) {
-          set.add(addr);
+          addrSet.add(addr);
+        }
+      }
+      if (basicSourceMap) {
+        const basicLine = basicSourceMap.editorLineToBasicLine.get(`${bp.filePath}:${bp.line}`);
+        if (basicLine !== undefined) {
+          basicSet.add(basicLine);
         }
       }
     }
-    bpAddrSetRef.current = set;
-  }, [breakpoints, assembly]);
+    bpAddrSetRef.current = addrSet;
+    bpBasicLineSetRef.current = basicSet;
+  }, [breakpoints, assembly, basicSourceMap]);
 
   const appendLog = useCallback(
     (level: ConsoleEntry['level'], message: string, filePath?: string, line?: number) => {
@@ -897,8 +947,14 @@ export default function App() {
     syncUiFromMachine(false);
   }, [machine, syncUiFromMachine]);
 
-  // Compile project (returns assembly result)
-  const compileCurrentProject = useCallback((): AssemblyResult => {
+  // Compile project (ASM, BASIC, or hybrid ASM + BASIC depending on active files & eye toggles)
+  const compileCurrentProject = useCallback((): {
+    mode: 'none' | 'asm' | 'basic' | 'hybrid';
+    result: AssemblyResult;
+    basicBytes: Uint8Array | null;
+    basicLineCount: number;
+    basicSourceMap: BasicSourceMap | null;
+  } => {
     const filesMap = new Map<string, string>();
     for (const n of nodes) {
       if (n.type === 'file') {
@@ -906,16 +962,154 @@ export default function App() {
         if (fp) filesMap.set(fp, n.content ?? '');
       }
     }
-    const res = assembleProject(filesMap, 'main.asm');
-    assemblyRef.current = res;
-    setAssembly(res);
-    return res;
+
+    const mainNode = nodes.find(
+      (n) => n.type === 'file' && n.parentId === null && n.name === 'main.asm'
+    );
+    const basicNode = nodes.find(
+      (n) =>
+        n.type === 'file' &&
+        n.parentId === null &&
+        n.name.toLowerCase() === 'basic.bas'
+    );
+
+    const asmActive = Boolean(mainNode && !mainNode.disabled);
+    const basicActive = Boolean(basicNode && !basicNode.disabled);
+
+    const emptyResult = (diagnostics: CompileDiagnostic[]): AssemblyResult => ({
+      success: !diagnostics.some((d) => d.severity === 'error'),
+      segments: [],
+      entryPoint: 0x5ccb,
+      totalBytes: 0,
+      symbols: {},
+      addressToLabel: new Map(),
+      sourceMap: new Map(),
+      lineToAddress: new Map(),
+      diagnostics,
+    });
+
+    if (!asmActive && !basicActive) {
+      const targetPath = mainNode
+        ? filePathById.get(mainNode.id) || 'main.asm'
+        : basicNode
+          ? filePathById.get(basicNode.id) || basicNode.name
+          : 'main.asm';
+      const diag: CompileDiagnostic = {
+        severity: 'error',
+        filePath: targetPath,
+        line: 1,
+        message: 'Включите хотя бы один файл для сборки (значок глаза рядом с main.asm или basic.bas).',
+      };
+      const res = emptyResult([diag]);
+      assemblyRef.current = res;
+      setAssembly(res);
+      basicSourceMapRef.current = null;
+      setBasicSourceMap(null);
+      return { mode: 'none', result: res, basicBytes: null, basicLineCount: 0, basicSourceMap: null };
+    }
+
+    if (asmActive && !basicActive) {
+      const res = assembleProject(filesMap, 'main.asm');
+      assemblyRef.current = res;
+      setAssembly(res);
+      basicSourceMapRef.current = null;
+      setBasicSourceMap(null);
+      return { mode: 'asm', result: res, basicBytes: null, basicLineCount: 0, basicSourceMap: null };
+    }
+
+    const basicPath = basicNode ? filePathById.get(basicNode.id) || basicNode.name : 'basic.bas';
+    const basicSource = basicNode?.content ?? '';
+
+    if (!asmActive && basicActive) {
+      const basicRes = compileBasicSource(basicSource, {}, basicPath, { asmEnabled: false });
+      const res = emptyResult(basicRes.diagnostics);
+      assemblyRef.current = res;
+      setAssembly(res);
+      basicSourceMapRef.current = basicRes.sourceMap;
+      setBasicSourceMap(basicRes.sourceMap);
+      return {
+        mode: 'basic',
+        result: res,
+        basicBytes: basicRes.bytes,
+        basicLineCount: basicRes.lineCount,
+        basicSourceMap: basicRes.sourceMap,
+      };
+    }
+
+    // Both main.asm and basic.bas active (hybrid ASM + BASIC)
+    const asmRes = assembleProject(filesMap, 'main.asm');
+    const basicRes = compileBasicSource(basicSource, asmRes.symbols, basicPath, {
+      asmEnabled: true,
+    });
+    const combined: AssemblyResult = {
+      ...asmRes,
+      success: asmRes.success && basicRes.success,
+      diagnostics: [...asmRes.diagnostics, ...basicRes.diagnostics],
+    };
+    assemblyRef.current = combined;
+    setAssembly(combined);
+    basicSourceMapRef.current = basicRes.sourceMap;
+    setBasicSourceMap(basicRes.sourceMap);
+    return {
+      mode: 'hybrid',
+      result: combined,
+      basicBytes: basicRes.bytes,
+      basicLineCount: basicRes.lineCount,
+      basicSourceMap: basicRes.sourceMap,
+    };
   }, [nodes, filePathById]);
+
+  const loadBuildIntoMachine = useCallback(
+    (build: {
+      mode: 'none' | 'asm' | 'basic' | 'hybrid';
+      result: AssemblyResult;
+      basicBytes: Uint8Array | null;
+      basicSourceMap: BasicSourceMap | null;
+    }) => {
+      suppressedBasicBpLineRef.current = null;
+      lastBasicSubppcRef.current = 0;
+
+      if ((build.mode === 'basic' || build.mode === 'hybrid') && build.basicBytes) {
+        basicBytesRef.current = build.basicBytes;
+        buildTargetKindRef.current = 'basic';
+        machine.loadBasicProgram(
+          build.basicBytes,
+          build.result.segments,
+          build.result.addressToLabel,
+          build.result.sourceMap
+        );
+      } else {
+        basicBytesRef.current = null;
+        buildTargetKindRef.current = 'asm';
+        machine.loadProgram(
+          build.result.segments,
+          build.result.entryPoint,
+          build.result.addressToLabel,
+          build.result.sourceMap,
+          bootMode
+        );
+      }
+
+      const bpSet = new Set<number>();
+      const basicBpSet = new Set<number>();
+      for (const bp of breakpoints) {
+        if (!bp.enabled) continue;
+        const addr = build.result.lineToAddress.get(`${bp.filePath}:${bp.line}`);
+        if (addr !== undefined) bpSet.add(addr);
+        const basicLine = build.basicSourceMap?.editorLineToBasicLine.get(`${bp.filePath}:${bp.line}`);
+        if (basicLine !== undefined) basicBpSet.add(basicLine);
+      }
+      bpAddrSetRef.current = bpSet;
+      bpBasicLineSetRef.current = basicBpSet;
+    },
+    [machine, bootMode, breakpoints]
+  );
 
   // Build and Run
   const handleBuildAndRun = useCallback(() => {
     flushWorkspace();
-    const res = compileCurrentProject();
+    const build = compileCurrentProject();
+    const res = build.result;
     if (!res.success) {
       setStatus('error');
       const firstErr = res.diagnostics.find((d) => d.severity === 'error');
@@ -934,29 +1128,119 @@ export default function App() {
       return;
     }
 
-    machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap, bootMode);
-    // Sync breakpoint address set immediately before running
-    const bpSet = new Set<number>();
-    for (const bp of breakpoints) {
-      if (!bp.enabled) continue;
-      const addr = res.lineToAddress.get(`${bp.filePath}:${bp.line}`);
-      if (addr !== undefined) bpSet.add(addr);
-    }
-    bpAddrSetRef.current = bpSet;
+    loadBuildIntoMachine(build);
 
-    const modeLabel = bootMode === 'rom' ? 'ROM BASIC Ready → CALL' : 'Fast Boot → JP';
-    appendLog(
-      'success',
-      `Сборка успешна: ${res.totalBytes} байт, ${modeLabel} #${res.entryPoint
-        .toString(16)
-        .toUpperCase()
-        .padStart(4, '0')}, символов: ${Object.keys(res.symbols).length}`
-    );
+    if (build.mode === 'basic' && build.basicBytes) {
+      appendLog(
+        'success',
+        `Сборка BASIC успешна: ${build.basicLineCount} стр., ${build.basicBytes.length} байт, старт в ROM BASIC`
+      );
+    } else if (build.mode === 'hybrid' && build.basicBytes) {
+      const basicEnd = 0x5ccb + build.basicBytes.length + 16;
+      const overlapSeg = res.segments.find((s) => s.org < basicEnd && s.org + s.bytes.length > 0x5ccb);
+      if (overlapSeg) {
+        appendLog(
+          'warning',
+          `Внимание: ASM-код (#${overlapSeg.org.toString(16).toUpperCase().padStart(4, '0')}) перекрывает область BASIC (#5CCB..#${basicEnd.toString(16).toUpperCase().padStart(4, '0')}).`
+        );
+      }
+      appendLog(
+        'success',
+        `Сборка успешна: BASIC (${build.basicLineCount} стр., ${build.basicBytes.length} Б) + ASM (${res.totalBytes} Б), старт с basic.bas`
+      );
+    } else {
+      const modeLabel = bootMode === 'rom' ? 'ROM BASIC Ready → CALL' : 'Fast Boot → JP';
+      appendLog(
+        'success',
+        `Сборка успешна: ${res.totalBytes} байт, ${modeLabel} #${res.entryPoint
+          .toString(16)
+          .toUpperCase()
+          .padStart(4, '0')}, символов: ${Object.keys(res.symbols).length}`
+      );
+    }
 
     setPrevCpuSnap(null);
     setStatus('running');
     syncUiFromMachine(false);
-  }, [flushWorkspace, compileCurrentProject, machine, breakpoints, bootMode, appendLog, jumpToSource, syncUiFromMachine]);
+  }, [flushWorkspace, compileCurrentProject, loadBuildIntoMachine, bootMode, appendLog, jumpToSource, syncUiFromMachine]);
+
+  const getCurrentDebugLocation = useCallback((): {
+    filePath: string;
+    line: number;
+    stmt?: BasicStatementLoc;
+  } | null => {
+    const asmLoc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
+    if (asmLoc) return asmLoc;
+
+    if (
+      buildTargetKindRef.current === 'basic' &&
+      basicSourceMapRef.current &&
+      !machine.basicProgramEnded &&
+      machine.cpu.pc !== ZX_ROM_MAIN_4
+    ) {
+      const pos = machine.readBasicPosition();
+      if (pos.ppc >= 1 && pos.ppc <= 9999) {
+        const stmt =
+          basicSourceMapRef.current.statements.get(`${pos.ppc}:${pos.subppc}`) ??
+          basicSourceMapRef.current.statementsByBasicLine.get(pos.ppc)?.[0];
+        if (stmt) {
+          return { filePath: stmt.filePath, line: stmt.editorLine, stmt };
+        }
+      }
+    }
+    return null;
+  }, [machine]);
+
+  const jumpToCurrentDebugLocation = useCallback(() => {
+    const loc = getCurrentDebugLocation();
+    if (loc) jumpToSource(loc.filePath, loc.line);
+    return loc;
+  }, [getCurrentDebugLocation, jumpToSource]);
+
+  const reportBasicStepOutcome = useCallback(
+    (res: {
+      reason: 'stmt' | 'asm' | 'bp-asm' | 'bp-basic' | 'ended' | 'halted' | 'limit';
+      suppressedBasicBpLine: number | null;
+      lastSubppc: number;
+    }) => {
+      suppressedBasicBpLineRef.current = res.suppressedBasicBpLine;
+      lastBasicSubppcRef.current = res.lastSubppc;
+      setStatus(res.reason === 'halted' ? 'halted' : 'paused');
+      syncUiFromMachine(true);
+      const loc = jumpToCurrentDebugLocation();
+
+      if (res.reason === 'bp-asm') {
+        appendLog(
+          'warning',
+          `Точка останова ASM (#${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')})`,
+          loc?.filePath,
+          loc?.line
+        );
+      } else if (res.reason === 'bp-basic') {
+        const pos = machine.readBasicPosition();
+        appendLog(
+          'warning',
+          `Точка останова BASIC: строка ${pos.ppc}`,
+          loc?.filePath,
+          loc?.line
+        );
+      } else if (res.reason === 'ended') {
+        const errNr = machine.memory[0x5c3a];
+        appendLog(
+          'info',
+          errNr === 8 ? 'Программа BASIC остановлена (STOP).' : 'Программа BASIC завершена.'
+        );
+      } else if (res.reason === 'limit') {
+        appendLog(
+          'warning',
+          'Лимит шага (ожидание клавиши, PAUSE 0 или долгий цикл) — нажмите Continue или используйте клавиатуру.',
+          loc?.filePath,
+          loc?.line
+        );
+      }
+    },
+    [machine, syncUiFromMachine, jumpToCurrentDebugLocation, appendLog]
+  );
 
   // Pause
   const handlePause = useCallback(() => {
@@ -966,15 +1250,27 @@ export default function App() {
     }
     setStatus('paused');
     syncUiFromMachine(true);
-    const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
-    if (loc) jumpToSource(loc.filePath, loc.line);
-    appendLog(
-      'info',
-      `Пауза на #${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
-      loc?.filePath,
-      loc?.line
-    );
-  }, [machine, syncUiFromMachine, jumpToSource, appendLog]);
+    const loc = jumpToCurrentDebugLocation();
+    if (loc?.stmt) {
+      const blockLabel =
+        loc.stmt.statementCount > 1
+          ? `, блок ${loc.stmt.statementIndex + 1}/${loc.stmt.statementCount}`
+          : '';
+      appendLog(
+        'info',
+        `Пауза на BASIC стр. ${loc.stmt.basicLineNumber}${blockLabel}`,
+        loc.filePath,
+        loc.line
+      );
+    } else {
+      appendLog(
+        'info',
+        `Пауза на #${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
+        loc?.filePath,
+        loc?.line
+      );
+    }
+  }, [machine, syncUiFromMachine, jumpToCurrentDebugLocation, appendLog]);
 
   // Continue / Resume
   const handleContinue = useCallback(() => {
@@ -982,7 +1278,7 @@ export default function App() {
       handleBuildAndRun();
       return;
     }
-    // Execute 1 step first (or finish repeating block op like LDIR) if sitting on a breakpoint
+    // Step past current ASM or BASIC breakpoint before resuming
     if (bpAddrSetRef.current.has(machine.cpu.pc)) {
       const startPc = machine.cpu.pc;
       const isBlockRepeat = machine.isRepeatingBlockOp(startPc);
@@ -991,6 +1287,16 @@ export default function App() {
       while (isBlockRepeat && machine.cpu.pc === startPc && blockGuard < 2000000) {
         blockGuard += machine.cpu.step();
       }
+    } else if (
+      buildTargetKindRef.current === 'basic' &&
+      machine.cpu.pc === ZX_ROM_BASIC_STMT
+    ) {
+      const pos = machine.readBasicPosition();
+      if (pos.ppc >= 1 && pos.ppc <= 9999 && bpBasicLineSetRef.current.has(pos.ppc)) {
+        suppressedBasicBpLineRef.current = pos.ppc;
+        lastBasicSubppcRef.current = pos.rawSubppc;
+      }
+      machine.cpu.step();
     }
     setStatus('running');
   }, [handleBuildAndRun, machine]);
@@ -998,8 +1304,20 @@ export default function App() {
   // Reset
   const handleReset = useCallback(() => {
     const res = assemblyRef.current;
+    suppressedBasicBpLineRef.current = null;
+    lastBasicSubppcRef.current = 0;
     if (res && res.success) {
-      machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap, bootMode);
+      if (buildTargetKindRef.current === 'basic' && basicBytesRef.current) {
+        machine.loadBasicProgram(
+          basicBytesRef.current,
+          res.segments,
+          res.addressToLabel,
+          res.sourceMap
+        );
+        machine.advanceBasicToFirstStatement();
+      } else {
+        machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap, bootMode);
+      }
     } else if (bootMode === 'rom') {
       machine.bootRomToBasicReady(90);
     } else {
@@ -1008,40 +1326,64 @@ export default function App() {
     setPrevCpuSnap(null);
     setStatus('paused');
     syncUiFromMachine(false);
-    const loc = res?.sourceMap.get(machine.cpu.pc);
-    if (loc) jumpToSource(loc.filePath, loc.line);
+    jumpToCurrentDebugLocation();
     appendLog('info', 'Процессор и память сброшены.');
-  }, [machine, bootMode, syncUiFromMachine, jumpToSource, appendLog]);
+  }, [machine, bootMode, syncUiFromMachine, jumpToCurrentDebugLocation, appendLog]);
 
   // Ensure compiled before single-stepping if idle
-  const ensureReadyForDebug = useCallback((): boolean => {
-    if (assemblyRef.current && assemblyRef.current.success) return true;
-    const res = compileCurrentProject();
-    if (!res.success) {
-      setStatus('error');
-      const firstErr = res.diagnostics[0];
-      if (firstErr) {
-        appendLog('error', firstErr.message, firstErr.filePath, firstErr.line);
-        jumpToSource(firstErr.filePath, firstErr.line);
+  const ensureReadyForDebug = useCallback(
+    (advanceBasicToStart = true): boolean => {
+      if (assemblyRef.current && assemblyRef.current.success) {
+        if (
+          advanceBasicToStart &&
+          buildTargetKindRef.current === 'basic' &&
+          machine.cpu.pc === 0x12b4
+        ) {
+          machine.advanceBasicToFirstStatement();
+          syncUiFromMachine(false);
+        }
+        return true;
       }
-      return false;
-    }
-    machine.loadProgram(res.segments, res.entryPoint, res.addressToLabel, res.sourceMap, bootMode);
-    const bpSet = new Set<number>();
-    for (const bp of breakpoints) {
-      if (!bp.enabled) continue;
-      const addr = res.lineToAddress.get(`${bp.filePath}:${bp.line}`);
-      if (addr !== undefined) bpSet.add(addr);
-    }
-    bpAddrSetRef.current = bpSet;
-    syncUiFromMachine(false);
-    return true;
-  }, [compileCurrentProject, machine, breakpoints, bootMode, syncUiFromMachine, appendLog, jumpToSource]);
+      const build = compileCurrentProject();
+      const res = build.result;
+      if (!res.success) {
+        setStatus('error');
+        const firstErr = res.diagnostics[0];
+        if (firstErr) {
+          appendLog('error', firstErr.message, firstErr.filePath, firstErr.line);
+          jumpToSource(firstErr.filePath, firstErr.line);
+        }
+        return false;
+      }
+      loadBuildIntoMachine(build);
+      if (
+        advanceBasicToStart &&
+        (build.mode === 'basic' || build.mode === 'hybrid')
+      ) {
+        machine.advanceBasicToFirstStatement();
+      }
+      syncUiFromMachine(false);
+      return true;
+    },
+    [compileCurrentProject, loadBuildIntoMachine, machine, syncUiFromMachine, appendLog, jumpToSource]
+  );
 
-  // Step Into (1 Z80 instruction)
+  // Step Into (1 Z80 instruction in ASM, or next : block / line / USR entry in BASIC)
   const handleStepInto = useCallback(() => {
-    if (!ensureReadyForDebug()) return;
+    if (!ensureReadyForDebug(true)) return;
     if (statusRef.current === 'running') setStatus('paused');
+
+    if (buildTargetKindRef.current === 'basic' && !machine.isInUserAsm()) {
+      const res = machine.stepBasicDebug(
+        'into',
+        basicStepModeRef.current,
+        bpAddrSetRef.current,
+        bpBasicLineSetRef.current,
+        suppressedBasicBpLineRef.current
+      );
+      reportBasicStepOutcome(res);
+      return;
+    }
 
     // If CPU is HALTed with interrupts enabled, wake it via IM1 interrupt so user can step
     if (machine.cpu.halted && machine.cpu.iff1) {
@@ -1055,16 +1397,40 @@ export default function App() {
       machine.cpu.step();
     }
 
+    // If ASM executed final RET from USR back into BASIC ROM, advance to next BASIC statement
+    if (buildTargetKindRef.current === 'basic' && !machine.isInUserAsm()) {
+      const res = machine.stepBasicDebug(
+        'to-stmt',
+        basicStepModeRef.current,
+        bpAddrSetRef.current,
+        bpBasicLineSetRef.current,
+        suppressedBasicBpLineRef.current
+      );
+      reportBasicStepOutcome(res);
+      return;
+    }
+
     setStatus(machine.cpu.halted && !machine.cpu.iff1 ? 'halted' : 'paused');
     syncUiFromMachine(true);
-    const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
-    if (loc) jumpToSource(loc.filePath, loc.line);
-  }, [ensureReadyForDebug, machine, syncUiFromMachine, jumpToSource]);
+    jumpToCurrentDebugLocation();
+  }, [ensureReadyForDebug, machine, reportBasicStepOutcome, syncUiFromMachine, jumpToCurrentDebugLocation]);
 
   // Step Over
   const handleStepOver = useCallback(() => {
-    if (!ensureReadyForDebug()) return;
+    if (!ensureReadyForDebug(true)) return;
     if (statusRef.current === 'running') setStatus('paused');
+
+    if (buildTargetKindRef.current === 'basic' && !machine.isInUserAsm()) {
+      const res = machine.stepBasicDebug(
+        'over',
+        basicStepModeRef.current,
+        bpAddrSetRef.current,
+        bpBasicLineSetRef.current,
+        suppressedBasicBpLineRef.current
+      );
+      reportBasicStepOutcome(res);
+      return;
+    }
 
     const startPc = machine.cpu.pc;
     const { isOver, nextAddr, isBlockRepeat } = machine.isCallOrStepOverTarget(startPc);
@@ -1094,10 +1460,21 @@ export default function App() {
       cycles += machine.cpu.step();
     }
 
+    if (!hitBp && buildTargetKindRef.current === 'basic' && !machine.isInUserAsm()) {
+      const res = machine.stepBasicDebug(
+        'to-stmt',
+        basicStepModeRef.current,
+        bpAddrSetRef.current,
+        bpBasicLineSetRef.current,
+        suppressedBasicBpLineRef.current
+      );
+      reportBasicStepOutcome(res);
+      return;
+    }
+
     setStatus('paused');
     syncUiFromMachine(true);
-    const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
-    if (loc) jumpToSource(loc.filePath, loc.line);
+    const loc = jumpToCurrentDebugLocation();
     if (hitBp) {
       appendLog(
         'warning',
@@ -1106,12 +1483,24 @@ export default function App() {
         loc?.line
       );
     }
-  }, [ensureReadyForDebug, machine, handleStepInto, syncUiFromMachine, jumpToSource, appendLog]);
+  }, [ensureReadyForDebug, machine, reportBasicStepOutcome, handleStepInto, syncUiFromMachine, jumpToCurrentDebugLocation, appendLog]);
 
   // Step Out
   const handleStepOut = useCallback(() => {
-    if (!ensureReadyForDebug()) return;
+    if (!ensureReadyForDebug(true)) return;
     if (statusRef.current === 'running') setStatus('paused');
+
+    if (buildTargetKindRef.current === 'basic' && !machine.isInUserAsm()) {
+      const res = machine.stepBasicDebug(
+        'out',
+        basicStepModeRef.current,
+        bpAddrSetRef.current,
+        bpBasicLineSetRef.current,
+        suppressedBasicBpLineRef.current
+      );
+      reportBasicStepOutcome(res);
+      return;
+    }
 
     const startDepth = machine.callStack.length;
     if (startDepth === 0) {
@@ -1135,10 +1524,21 @@ export default function App() {
       cycles += machine.cpu.step();
     }
 
+    if (!hitBp && buildTargetKindRef.current === 'basic' && !machine.isInUserAsm()) {
+      const res = machine.stepBasicDebug(
+        'to-stmt',
+        basicStepModeRef.current,
+        bpAddrSetRef.current,
+        bpBasicLineSetRef.current,
+        suppressedBasicBpLineRef.current
+      );
+      reportBasicStepOutcome(res);
+      return;
+    }
+
     setStatus('paused');
     syncUiFromMachine(true);
-    const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
-    if (loc) jumpToSource(loc.filePath, loc.line);
+    const loc = jumpToCurrentDebugLocation();
     if (hitBp) {
       appendLog(
         'warning',
@@ -1147,18 +1547,18 @@ export default function App() {
         loc?.line
       );
     }
-  }, [ensureReadyForDebug, machine, handleStepInto, syncUiFromMachine, jumpToSource, appendLog]);
+  }, [ensureReadyForDebug, machine, reportBasicStepOutcome, handleStepInto, syncUiFromMachine, jumpToCurrentDebugLocation, appendLog]);
 
   // Run / Advance execution to next breakpoint
   const handleRunToNextBreakpoint = useCallback(() => {
-    if (!ensureReadyForDebug()) return;
+    if (!ensureReadyForDebug(false)) return;
 
-    if (bpAddrSetRef.current.size === 0) {
+    if (bpAddrSetRef.current.size === 0 && bpBasicLineSetRef.current.size === 0) {
       appendLog('warning', 'Нет активных точек останова в проекте.');
       return;
     }
 
-    // If currently stopped on a breakpoint, step past it (or finish repeating block op like LDIR)
+    // If currently stopped on a breakpoint, step past it before searching for the next one
     if (bpAddrSetRef.current.has(machine.cpu.pc)) {
       const startPc = machine.cpu.pc;
       const isBlockRepeat = machine.isRepeatingBlockOp(startPc);
@@ -1175,18 +1575,60 @@ export default function App() {
       while (machine.callStack.some((f) => f.kind === 'INT') && intGuard++ < 2000) {
         machine.cpu.step();
       }
+    } else if (
+      buildTargetKindRef.current === 'basic' &&
+      machine.cpu.pc === ZX_ROM_BASIC_STMT
+    ) {
+      const pos = machine.readBasicPosition();
+      if (pos.ppc >= 1 && pos.ppc <= 9999 && bpBasicLineSetRef.current.has(pos.ppc)) {
+        suppressedBasicBpLineRef.current = pos.ppc;
+        lastBasicSubppcRef.current = pos.rawSubppc;
+      }
+      machine.cpu.step();
     }
 
     const maxFrames = 120;
-    let hitBp = false;
+    let hitAsmBp = false;
+    let hitBasicBpLine: number | null = null;
+    let basicEnded = false;
     let deadHalt = false;
+    const isBasicMode = buildTargetKindRef.current === 'basic';
 
     for (let f = 0; f < maxFrames; f++) {
       let frameCycles = 0;
       while (frameCycles < TSTATES_PER_FRAME) {
-        if (bpAddrSetRef.current.has(machine.cpu.pc)) {
-          hitBp = true;
+        const pc = machine.cpu.pc;
+        if (bpAddrSetRef.current.has(pc)) {
+          hitAsmBp = true;
           break;
+        }
+        if (isBasicMode) {
+          if (pc === ZX_ROM_MAIN_4 && !machine.basicProgramEnded) {
+            machine.basicProgramEnded = true;
+            machine.finishBasicReport();
+            basicEnded = true;
+            break;
+          }
+          if (pc === ZX_ROM_BASIC_STMT) {
+            const pos = machine.readBasicPosition();
+            if (pos.ppc >= 1 && pos.ppc <= 9999 && pos.ch !== 0x3a && pos.ch !== 0x0d) {
+              if (
+                suppressedBasicBpLineRef.current !== null &&
+                (pos.ppc !== suppressedBasicBpLineRef.current ||
+                  (pos.rawSubppc === 0 && lastBasicSubppcRef.current > 0))
+              ) {
+                suppressedBasicBpLineRef.current = null;
+              }
+              lastBasicSubppcRef.current = pos.rawSubppc;
+              if (
+                bpBasicLineSetRef.current.has(pos.ppc) &&
+                suppressedBasicBpLineRef.current !== pos.ppc
+              ) {
+                hitBasicBpLine = pos.ppc;
+                break;
+              }
+            }
+          }
         }
         if (machine.cpu.halted) {
           if (machine.cpu.iff1) {
@@ -1199,15 +1641,14 @@ export default function App() {
         }
         frameCycles += machine.cpu.step();
       }
-      if (hitBp || deadHalt) break;
+      if (hitAsmBp || hitBasicBpLine !== null || basicEnded || deadHalt) break;
       machine.cpu.interrupt();
     }
 
-    if (hitBp) {
+    if (hitAsmBp) {
       setStatus('paused');
       syncUiFromMachine(true);
-      const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
-      if (loc) jumpToSource(loc.filePath, loc.line);
+      const loc = jumpToCurrentDebugLocation();
       appendLog(
         'warning',
         `Точка останова: #${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
@@ -1217,11 +1658,34 @@ export default function App() {
       return;
     }
 
+    if (hitBasicBpLine !== null) {
+      setStatus('paused');
+      syncUiFromMachine(true);
+      const loc = jumpToCurrentDebugLocation();
+      appendLog(
+        'warning',
+        `Точка останова BASIC: строка ${hitBasicBpLine}`,
+        loc?.filePath,
+        loc?.line
+      );
+      return;
+    }
+
+    if (basicEnded) {
+      setStatus('paused');
+      syncUiFromMachine(true);
+      const errNr = machine.memory[0x5c3a];
+      appendLog(
+        'info',
+        errNr === 8 ? 'Программа BASIC остановлена (STOP).' : 'Программа BASIC завершена.'
+      );
+      return;
+    }
+
     if (deadHalt) {
       setStatus('halted');
       syncUiFromMachine(true);
-      const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
-      if (loc) jumpToSource(loc.filePath, loc.line);
+      jumpToCurrentDebugLocation();
       appendLog('warning', 'Процессор остановлен (HALT с запрещёнными прерываниями).');
       return;
     }
@@ -1229,7 +1693,7 @@ export default function App() {
     syncUiFromMachine(true);
     setStatus('running');
     appendLog('info', 'Выполнение продолжено до следующей точки останова...');
-  }, [ensureReadyForDebug, machine, syncUiFromMachine, jumpToSource, appendLog]);
+  }, [ensureReadyForDebug, machine, syncUiFromMachine, jumpToCurrentDebugLocation, appendLog]);
 
   // Pause emulator automatically when browser tab is hidden (optional optimization)
   useEffect(() => {
@@ -1257,13 +1721,40 @@ export default function App() {
       const framesPerTick = lowFps ? 3 : 1;
       let framesExecuted = 0;
       let hitBreakpoint = false;
+      let hitBasicBpLine: number | null = null;
+      const isBasicMode = buildTargetKindRef.current === 'basic';
 
       for (let f = 0; f < framesPerTick; f++) {
         let frameCycles = 0;
         while (frameCycles < TSTATES_PER_FRAME) {
-          if (bpAddrSetRef.current.has(machine.cpu.pc)) {
+          const pc = machine.cpu.pc;
+          if (bpAddrSetRef.current.has(pc)) {
             hitBreakpoint = true;
             break;
+          }
+          if (isBasicMode) {
+            if (pc === ZX_ROM_MAIN_4) {
+              machine.basicProgramEnded = true;
+            } else if (pc === ZX_ROM_BASIC_STMT && !machine.basicProgramEnded) {
+              const pos = machine.readBasicPosition();
+              if (pos.ppc >= 1 && pos.ppc <= 9999 && pos.ch !== 0x3a && pos.ch !== 0x0d) {
+                if (
+                  suppressedBasicBpLineRef.current !== null &&
+                  (pos.ppc !== suppressedBasicBpLineRef.current ||
+                    (pos.rawSubppc === 0 && lastBasicSubppcRef.current > 0))
+                ) {
+                  suppressedBasicBpLineRef.current = null;
+                }
+                lastBasicSubppcRef.current = pos.rawSubppc;
+                if (
+                  bpBasicLineSetRef.current.has(pos.ppc) &&
+                  suppressedBasicBpLineRef.current !== pos.ppc
+                ) {
+                  hitBasicBpLine = pos.ppc;
+                  break;
+                }
+              }
+            }
           }
           if (machine.cpu.halted) {
             // Fast-forward remaining frame cycles when halted
@@ -1273,7 +1764,7 @@ export default function App() {
           }
           frameCycles += machine.cpu.step();
         }
-        if (hitBreakpoint) break;
+        if (hitBreakpoint || hitBasicBpLine !== null) break;
         // 50Hz maskable frame interrupt
         machine.cpu.interrupt();
         framesExecuted += 1;
@@ -1282,11 +1773,23 @@ export default function App() {
       if (hitBreakpoint) {
         setStatus('paused');
         syncUiFromMachine(true);
-        const loc = assemblyRef.current?.sourceMap.get(machine.cpu.pc);
-        if (loc) jumpToSource(loc.filePath, loc.line);
+        const loc = jumpToCurrentDebugLocation();
         appendLog(
           'warning',
           `Точка останова: #${machine.cpu.pc.toString(16).toUpperCase().padStart(4, '0')}`,
+          loc?.filePath,
+          loc?.line
+        );
+        return;
+      }
+
+      if (hitBasicBpLine !== null) {
+        setStatus('paused');
+        syncUiFromMachine(true);
+        const loc = jumpToCurrentDebugLocation();
+        appendLog(
+          'warning',
+          `Точка останова BASIC: строка ${hitBasicBpLine}`,
           loc?.filePath,
           loc?.line
         );
@@ -1334,7 +1837,7 @@ export default function App() {
     machine,
     renderCanvas,
     syncUiFromMachine,
-    jumpToSource,
+    jumpToCurrentDebugLocation,
     appendLog,
   ]);
 
@@ -1403,6 +1906,7 @@ export default function App() {
 
   const handleCreateNode = (parentId: string | null, type: 'file' | 'folder', name: string) => {
     const id = `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const isBasicFile = /\.bas$/i.test(name);
     const newNode: ProjectNode =
       type === 'folder'
         ? { id, name, type, parentId, isOpen: true }
@@ -1411,7 +1915,9 @@ export default function App() {
             name,
             type,
             parentId,
-            content: `; Модуль ${name}\n\n`,
+            content: isBasicFile
+              ? '10 REM Sinclair BASIC\n20 BORDER 1: PAPER 1: INK 7: CLS\n30 PRINT AT 10,8;"HELLO SPECTRUM!"\n40 REM RANDOMIZE USR @start\n'
+              : `; Модуль ${name}\n\n`,
           };
     setNodes((prev) => [...prev, newNode]);
     if (type === 'file') {
@@ -1419,6 +1925,12 @@ export default function App() {
       setOpenTabIds((prev) => [...prev, id]);
     }
   };
+
+  const handleToggleNodeBuildEnabled = useCallback((id: string) => {
+    setNodes((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, disabled: !n.disabled } : n))
+    );
+  }, []);
 
   const handleRenameNode = (id: string, newName: string) => {
     setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, name: newName } : n)));
@@ -1569,9 +2081,13 @@ export default function App() {
     setAssembly(null);
     const cloned = tpl.nodes.map((n) => ({ ...n }));
     setNodes(cloned);
-    const main = cloned.find((n) => n.type === 'file' && n.name === 'main.asm') || cloned.find((n) => n.type === 'file')!;
-    setActiveFileId(main.id);
-    setOpenTabIds([main.id]);
+    const initialFile =
+      cloned.find((n) => n.type === 'file' && !n.disabled && /\.bas$/i.test(n.name)) ||
+      cloned.find((n) => n.type === 'file' && !n.disabled && n.name === 'main.asm') ||
+      cloned.find((n) => n.type === 'file' && !n.disabled) ||
+      cloned.find((n) => n.type === 'file')!;
+    setActiveFileId(initialFile.id);
+    setOpenTabIds([initialFile.id]);
     setEditorSessionId((s) => s + 1);
     if (bootMode === 'rom') {
       machine.bootRomToBasicReady(90);
@@ -1678,6 +2194,7 @@ export default function App() {
       const isJson = lower.endsWith('.json');
       const isAsm =
         lower.endsWith('.asm') ||
+        lower.endsWith('.bas') ||
         lower.endsWith('.txt') ||
         lower.endsWith('.inc') ||
         lower.endsWith('.s');
@@ -1685,7 +2202,7 @@ export default function App() {
       if (!isJson && !isAsm) {
         appendLog(
           'error',
-          `Формат файла "${file.name}" не поддерживается. Перетащите .zxstudio.json / .json проект или .asm файл.`
+          `Формат файла "${file.name}" не поддерживается. Перетащите .zxstudio.json / .json проект, .asm или .bas файл.`
         );
         return;
       }
@@ -1797,14 +2314,61 @@ export default function App() {
 
   const activeNode = nodes.find((n) => n.id === activeFileId) || firstFile;
   const activeFilePath = filePathById.get(activeNode.id) || activeNode.name;
+  const isActiveFileBasic = /\.bas$/i.test(activeNode.name);
 
-  // Determine active debug line in the currently displayed file
-  const activeDebugLine = useMemo(() => {
-    if (status !== 'paused' && status !== 'halted') return null;
+  // Determine active debug line & statement range in the currently displayed file
+  const activeDebugInfo = useMemo<{
+    line: number | null;
+    range: { colStart: number; colEnd: number; label?: string } | null;
+    basicStmt: BasicStatementLoc | null;
+  }>(() => {
+    if (status !== 'paused' && status !== 'halted') {
+      return { line: null, range: null, basicStmt: null };
+    }
     const loc = assembly?.sourceMap.get(cpuSnap.pc);
-    if (loc && loc.filePath === activeFilePath) return loc.line;
-    return null;
-  }, [status, assembly, cpuSnap.pc, activeFilePath]);
+    if (loc) {
+      return {
+        line: loc.filePath === activeFilePath ? loc.line : null,
+        range: null,
+        basicStmt: null,
+      };
+    }
+
+    if (
+      buildTargetKindRef.current === 'basic' &&
+      basicSourceMap &&
+      !machine.basicProgramEnded &&
+      cpuSnap.pc !== ZX_ROM_MAIN_4
+    ) {
+      const pos = machine.readBasicPosition();
+      if (pos.ppc >= 1 && pos.ppc <= 9999) {
+        const stmt =
+          basicSourceMap.statements.get(`${pos.ppc}:${pos.subppc}`) ??
+          basicSourceMap.statementsByBasicLine.get(pos.ppc)?.[0] ??
+          null;
+        if (stmt) {
+          const isActiveFile = stmt.filePath === activeFilePath;
+          const range =
+            basicStepMode === 'statement' && isActiveFile && stmt.colEnd > stmt.colStart
+              ? {
+                  colStart: stmt.colStart,
+                  colEnd: stmt.colEnd,
+                  label:
+                    stmt.statementCount > 1
+                      ? `блок ${stmt.statementIndex + 1}/${stmt.statementCount}`
+                      : undefined,
+                }
+              : null;
+          return {
+            line: isActiveFile ? stmt.editorLine : null,
+            range,
+            basicStmt: stmt,
+          };
+        }
+      }
+    }
+    return { line: null, range: null, basicStmt: null };
+  }, [status, assembly, basicSourceMap, machine, cpuSnap, activeFilePath, basicStepMode]);
 
   const errorFiles = useMemo(() => {
     const s = new Set<string>();
@@ -1818,8 +2382,18 @@ export default function App() {
 
   const currentPcLabel = useMemo(() => {
     const lbl = assembly?.addressToLabel.get(cpuSnap.pc);
-    return lbl ? `${lbl} (#${cpuSnap.pc.toString(16).toUpperCase().padStart(4, '0')})` : `PC: #${cpuSnap.pc.toString(16).toUpperCase().padStart(4, '0')}`;
-  }, [assembly, cpuSnap.pc]);
+    const hex = cpuSnap.pc.toString(16).toUpperCase().padStart(4, '0');
+    if (lbl) return `${lbl} (#${hex})`;
+    if (activeDebugInfo.basicStmt && (status === 'paused' || status === 'halted')) {
+      const st = activeDebugInfo.basicStmt;
+      const blk =
+        basicStepMode === 'statement' && st.statementCount > 1
+          ? ` · блок ${st.statementIndex + 1}/${st.statementCount}`
+          : '';
+      return `BASIC стр. ${st.basicLineNumber}${blk} (#${hex})`;
+    }
+    return `PC: #${hex}`;
+  }, [assembly, cpuSnap.pc, activeDebugInfo.basicStmt, status, basicStepMode]);
 
   return (
     <div
@@ -1884,7 +2458,7 @@ export default function App() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".json,.zxstudio.json,.asm,.txt"
+            accept=".json,.zxstudio.json,.asm,.bas,.txt"
             onChange={handleFileSelectedFromPc}
             className="hidden"
           />
@@ -2012,6 +2586,50 @@ export default function App() {
             <RotateCcw className="h-3.5 w-3.5" />
             {abbreviation && <span className="hidden md:inline">Reset</span>}
           </button>
+
+          {isActiveFileBasic && (
+            <>
+              <div className="h-4 w-px bg-[#232A3B]" />
+              <div
+                className="flex items-center rounded border border-[#232A3B] bg-[#0F131C] p-0.5 shrink-0"
+                role="group"
+                aria-label="Режим шага в BASIC"
+              >
+                <button
+                  type="button"
+                  onClick={() => setBasicStepMode('statement')}
+                  aria-pressed={basicStepMode === 'statement'}
+                  title="Шаг в BASIC по : блокам (каждый оператор отдельно)"
+                  className={`flex items-center gap-1 rounded py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    abbreviation ? 'px-1.5' : 'px-1.5'
+                  } ${
+                    basicStepMode === 'statement'
+                      ? 'bg-fuchsia-500/20 text-fuchsia-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span className="font-mono font-bold text-fuchsia-400">:</span>
+                  {abbreviation && <span>Блок</span>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBasicStepMode('line')}
+                  aria-pressed={basicStepMode === 'line'}
+                  title="Шаг в BASIC по целым строкам (пропуская блоки :)"
+                  className={`flex items-center gap-1 rounded py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    abbreviation ? 'px-1.5' : 'px-1.5'
+                  } ${
+                    basicStepMode === 'line'
+                      ? 'bg-fuchsia-500/20 text-fuchsia-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <AlignJustify className="h-3 w-3 text-fuchsia-400" />
+                  {abbreviation && <span>Строка</span>}
+                </button>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Zone 3: Primary CTA Build & Run */}
@@ -2137,6 +2755,7 @@ export default function App() {
                     onDeleteNode={handleDeleteNode}
                     getFilePath={(id) => filePathById.get(id) || ''}
                     errorFiles={errorFiles}
+                    onToggleBuildEnabled={handleToggleNodeBuildEnabled}
                     onCollapse={() => setProjectTreeCollapsed(true)}
                     deletedEntries={deletedEntries}
                     lastDeletedId={lastDeletedId}
@@ -2185,17 +2804,26 @@ export default function App() {
                     const fp = filePathById.get(tid) || n.name;
                     const active = tid === activeNode.id;
                     const hasErr = errorFiles.has(fp);
+                    const isBas = /\.bas$/i.test(n.name);
                     return (
                       <div
                         key={tid}
                         onClick={() => setActiveFileId(tid)}
                         className={`group flex cursor-pointer items-center gap-2 border-r border-[#232A3B] px-3 py-2 text-xs font-mono transition-colors whitespace-nowrap shrink-0 ${
                           active
-                            ? 'bg-[#0B0E14] text-sky-300 border-t-2 border-t-sky-400'
+                            ? isBas
+                              ? 'bg-[#0B0E14] text-fuchsia-300 border-t-2 border-t-fuchsia-400'
+                              : 'bg-[#0B0E14] text-sky-300 border-t-2 border-t-sky-400'
                             : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
                         }`}
                       >
-                        <span className={hasErr ? 'text-rose-400' : ''}>{fp}</span>
+                        <span
+                          className={`${n.disabled ? 'opacity-50 line-through ' : ''}${
+                            hasErr ? 'text-rose-400' : isBas ? 'text-fuchsia-300' : ''
+                          }`}
+                        >
+                          {fp}
+                        </span>
                         {openTabIds.length > 1 && (
                           <button
                             type="button"
@@ -2232,7 +2860,8 @@ export default function App() {
                   onChange={handleUpdateFileContent}
                   breakpoints={breakpoints}
                   onToggleBreakpoint={handleToggleBreakpoint}
-                  activeDebugLine={activeDebugLine}
+                  activeDebugLine={activeDebugInfo.line}
+                  activeDebugRange={activeDebugInfo.range}
                   diagnostics={assembly?.diagnostics ?? []}
                   allFilePaths={allFilePaths}
                   projectSymbols={projectSymbols}
@@ -2243,6 +2872,7 @@ export default function App() {
                   keypadActionsRef={editorKeypadRef}
                   historySessionId={editorSessionId}
                   onHistoryStateChange={handleHistoryStateChange}
+                  onNotify={appendLog}
                 />
               </div>
             </div>
@@ -2359,6 +2989,7 @@ export default function App() {
               onKeyInput={(code, pressed) => machine.setKey(code, pressed)}
               onCollapse={() => setRightPaneCollapsed(true)}
               hideCollapseOnMobile={mobileMode}
+              showLabels={abbreviation}
             />
           </div>
 
@@ -2482,7 +3113,8 @@ export default function App() {
               Поддерживаются проекты{' '}
               <span className="font-mono text-slate-200">.zxstudio.json</span> /{' '}
               <span className="font-mono text-slate-200">.json</span> и файлы{' '}
-              <span className="font-mono text-slate-200">.asm</span>
+              <span className="font-mono text-slate-200">.asm</span> /{' '}
+              <span className="font-mono text-fuchsia-300">.bas</span>
             </p>
           </div>
         </div>

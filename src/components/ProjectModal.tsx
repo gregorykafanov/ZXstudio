@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Download,
   HelpCircle,
@@ -116,6 +116,8 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
   onResetVirtualKeypad,
   onOpenHelp,
 }) => {
+  const [activeTab, setActiveTab] = useState<'project' | 'editor' | 'keypad' | 'optimization' | 'misc'>('project');
+
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -130,6 +132,17 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 
   if (!isOpen) return null;
 
+  const tabs: {
+    id: 'project' | 'editor' | 'keypad' | 'optimization' | 'misc';
+    label: string;
+  }[] = [
+    { id: 'project', label: 'Проект' },
+    { id: 'editor', label: 'Редактор' },
+    { id: 'keypad', label: 'Клавиатура' },
+    { id: 'optimization', label: 'Оптимизация' },
+    { id: 'misc', label: 'Разное' },
+  ];
+
   return (
     <div
       role="dialog"
@@ -140,7 +153,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-lg border border-[#2C354A] bg-[#121620] shadow-2xl"
+        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-[#2C354A] bg-[#121620] shadow-2xl"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[#232A3B] px-5 py-3.5">
@@ -160,8 +173,37 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
           </button>
         </div>
 
+        {/* Tabs */}
+        <div
+          role="tablist"
+          aria-label="Разделы настроек проекта"
+          className="flex shrink-0 items-center overflow-x-auto border-b border-[#232A3B] bg-[#0F131C] px-3"
+        >
+          {tabs.map((t) => {
+            const selected = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setActiveTab(t.id)}
+                className={`shrink-0 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  selected
+                    ? 'border-sky-400 bg-sky-500/10 text-sky-300'
+                    : 'border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+                }`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Body */}
         <div className="space-y-4 overflow-y-auto p-5">
+          {activeTab === 'project' && (
+            <>
           {/* Project Name */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
@@ -220,24 +262,6 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
             </select>
           </div>
 
-          {/* Code Font Weight Selector */}
-          <div className="space-y-1.5">
-            <label htmlFor="zxstudio-code-font-weight" className="block text-xs font-medium text-slate-300">
-              Вес шрифта
-            </label>
-            <select
-              id="zxstudio-code-font-weight"
-              value={codeFontWeight}
-              onChange={(e) => onChangeCodeFontWeight(Number(e.target.value))}
-              className="w-full rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2 text-xs text-slate-200 outline-none transition-colors focus:border-sky-500"
-            >
-              <option value={400}>Обычный (400)</option>
-              <option value={500}>Средний (500)</option>
-              <option value={600}>Полужирный (600)</option>
-              <option value={700}>Жирный (700)</option>
-            </select>
-          </div>
-
           {/* Save / Open Actions */}
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             <button
@@ -256,6 +280,28 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               <Upload className="h-3.5 w-3.5 text-slate-400" />
               <span>Открыть проект</span>
             </button>
+          </div>
+            </>
+          )}
+
+          {activeTab === 'editor' && (
+            <>
+          {/* Code Font Weight Selector */}
+          <div className="space-y-1.5">
+            <label htmlFor="zxstudio-code-font-weight" className="block text-xs font-medium text-slate-300">
+              Вес шрифта
+            </label>
+            <select
+              id="zxstudio-code-font-weight"
+              value={codeFontWeight}
+              onChange={(e) => onChangeCodeFontWeight(Number(e.target.value))}
+              className="w-full rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2 text-xs text-slate-200 outline-none transition-colors focus:border-sky-500"
+            >
+              <option value={400}>Обычный (400)</option>
+              <option value={500}>Средний (500)</option>
+              <option value={600}>Полужирный (600)</option>
+              <option value={700}>Жирный (700)</option>
+            </select>
           </div>
 
           {/* Mobile layout toggle */}
@@ -337,9 +383,12 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               </span>
             </span>
           </label>
+            </>
+          )}
 
-          {/* Optimization Settings Block */}
-          <div className="space-y-2 rounded-md border border-[#232A3B] bg-[#0B0E14] p-3">
+          {activeTab === 'optimization' && (
+            /* Optimization Settings Block */
+            <div className="space-y-2 rounded-md border border-[#232A3B] bg-[#0B0E14] p-3">
             <div className="flex items-center justify-between gap-2 pb-1">
               <div className="flex items-center gap-1.5">
                 <Zap className="h-3.5 w-3.5 text-amber-400" />
@@ -374,10 +423,12 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                 );
               })}
             </div>
-          </div>
+            </div>
+          )}
 
-          {/* Virtual Input Settings Block */}
-          <div className="space-y-2.5 rounded-md border border-[#232A3B] bg-[#0B0E14] p-3">
+          {activeTab === 'keypad' && (
+            /* Virtual Input Settings Block */
+            <div className="space-y-2.5 rounded-md border border-[#232A3B] bg-[#0B0E14] p-3">
             <div className="flex items-center justify-between gap-2 pb-0.5">
               <div className="flex items-center gap-1.5">
                 <Keyboard className="h-3.5 w-3.5 text-sky-400" />
@@ -517,20 +568,25 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                 </button>
               );
             })()}
-          </div>
+            </div>
+          )}
 
-          {/* Install PWA */}
-          <PWAInstallButton variant="modal" />
+          {activeTab === 'misc' && (
+            <>
+              {/* Install PWA */}
+              <PWAInstallButton variant="modal" />
 
-          {/* Help / Hotkeys trigger */}
-          <button
-            type="button"
-            onClick={onOpenHelp}
-            className="flex w-full items-center justify-center gap-2 rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/60 hover:text-sky-200"
-          >
-            <HelpCircle className="h-3.5 w-3.5 text-sky-400" />
-            <span>Справка и горячие клавиши ZXstudio</span>
-          </button>
+              {/* Help / Hotkeys trigger */}
+              <button
+                type="button"
+                onClick={onOpenHelp}
+                className="flex w-full items-center justify-center gap-2 rounded-md border border-[#2C354A] bg-[#0B0E14] px-3 py-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/60 hover:text-sky-200"
+              >
+                <HelpCircle className="h-3.5 w-3.5 text-sky-400" />
+                <span>Справка и горячие клавиши ZXstudio</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

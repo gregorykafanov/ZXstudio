@@ -25,6 +25,11 @@ export const ZX_PALETTE: [number, number, number][] = [
 // 69,888 T-states per 50Hz PAL ZX Spectrum 48K frame
 export const TSTATES_PER_FRAME = 69888;
 
+// ZX Spectrum 48K ROM BASIC interpreter addresses
+export const ZX_ROM_BASIC_STMT = 0x1b29; // STMT-L-1: PPC (0x5C45) & SUBPPC (0x5C47) hold current line & stmt
+export const ZX_ROM_MAIN_4 = 0x1303; // Return point after BASIC program stops/completes
+export const ZX_ROM_WAIT_KEY = 0x15d4; // WAIT-KEY after report message is printed
+
 const ZX48_ROM_BYTES = decodeZx48Rom();
 
 export class SpectrumMachine implements MemoryBus {
@@ -50,6 +55,7 @@ export class SpectrumMachine implements MemoryBus {
   // Dirty-screen tracking for optional canvas redraw skipping
   screenDirty = true;
   screenHasFlash = false;
+  basicProgramEnded = false;
 
   // Optional audio beeper callback
   private audioCtx: AudioContext | null = null;
@@ -188,9 +194,286 @@ export class SpectrumMachine implements MemoryBus {
     this.screenDirty = true;
   }
 
+  loadBasicProgram(
+    basicBytes: Uint8Array,
+    segments: AssembledSegment[],
+    addressToLabel: Map<number, string>,
+    sourceMap: Map<number, SourceLocation>
+  ): void {
+    this.addressToLabel = addressToLabel;
+    this.sourceMap = sourceMap;
+    this.bootRomToBasicReady(90);
+
+    const w16 = (addr: number, val: number) => {
+      this.memory[addr & 0xffff] = val & 0xff;
+      this.memory[(addr + 1) & 0xffff] = (val >> 8) & 0xff;
+    };
+
+    const PROG = 0x5ccb;
+    for (let i = 0; i < basicBytes.length; i++) {
+      const addr = (PROG + i) & 0xffff;
+      if (addr >= 0x4000) {
+        this.memory[addr] = basicBytes[i];
+      }
+    }
+
+    const VARS = (PROG + basicBytes.length) & 0xffff;
+    this.memory[VARS] = 0x80; // End-of-VARS marker
+    const ELINE = (VARS + 1) & 0xffff;
+
+    // Place "RUN" + ENTER + 0x80 in E_LINE so ROM executes RUN cleanly
+    this.memory[ELINE] = 0xf7; // RUN token
+    this.memory[(ELINE + 1) & 0xffff] = 0x0d;
+    this.memory[(ELINE + 2) & 0xffff] = 0x80;
+
+    w16(0x5c53, PROG); // PROG
+    w16(0x5c4b, VARS); // VARS
+    w16(0x5c59, ELINE); // E_LINE
+    w16(0x5c5b, (ELINE + 1) & 0xffff); // K_CUR
+    w16(0x5c61, (ELINE + 3) & 0xffff); // WORKSP
+    w16(0x5c63, (ELINE + 3) & 0xffff); // STKBOT
+    w16(0x5c65, (ELINE + 3) & 0xffff); // STKEND
+    this.memory[0x5c3a] = 0xff; // ERR_NR = OK
+
+    // Load optional compiled ASM segments into RAM (e.g., for RANDOMIZE USR @label)
+    for (const seg of segments) {
+      for (let i = 0; i < seg.bytes.length; i++) {
+        const addr = (seg.org + i) & 0xffff;
+        if (addr >= 0x4000) {
+          this.memory[addr] = seg.bytes[i];
+        }
+      }
+    }
+
+    // Set clean MAIN-4 error/return frame and start at ROM LINE-SCAN -> RUN (0x12B4)
+    this.cpu.sp = 0xff54;
+    w16(0xff54, ZX_ROM_MAIN_4);
+    w16(0x5c3d, 0xff54); // ERR_SP
+    this.cpu.pc = 0x12b4;
+    this.cpu.halted = false;
+    this.basicProgramEnded = false;
+
+    this.recentWrites.clear();
+    this.writeSeq = 1;
+    this.screenDirty = true;
+  }
+
   setDebugMaps(addressToLabel: Map<number, string>, sourceMap: Map<number, SourceLocation>): void {
     this.addressToLabel = addressToLabel;
     this.sourceMap = sourceMap;
+  }
+
+  isInUserAsm(pc = this.cpu.pc): boolean {
+    if (this.sourceMap.has(pc)) return true;
+    return this.callStack.some((f) => f.callerAddr >= 0x4000 && f.kind !== 'INT');
+  }
+
+  readBasicPosition(): {
+    ppc: number;
+    subppc: number;
+    rawSubppc: number;
+    errSp: number;
+    errNr: number;
+    ch: number;
+    atStmtStart: boolean;
+  } {
+    const ppc = this.memory[0x5c45] | (this.memory[0x5c46] << 8);
+    const rawSubppc = this.memory[0x5c47];
+    const errSp = this.memory[0x5c3d] | (this.memory[0x5c3e] << 8);
+    const errNr = this.memory[0x5c3a];
+    const chadd = this.memory[0x5c5d] | (this.memory[0x5c5e] << 8);
+    const ch = this.memory[chadd];
+    const atStmtStart = this.cpu.pc === ZX_ROM_BASIC_STMT;
+    const subppc = atStmtStart ? rawSubppc : Math.max(0, rawSubppc - 1);
+    return { ppc, subppc, rawSubppc, errSp, errNr, ch, atStmtStart };
+  }
+
+  advanceBasicToFirstStatement(maxSteps = 45000): boolean {
+    let steps = 0;
+    let frameCycles = 0;
+    while (steps++ < maxSteps) {
+      const pc = this.cpu.pc;
+      if (pc === ZX_ROM_BASIC_STMT) {
+        const pos = this.readBasicPosition();
+        if (pos.ppc >= 1 && pos.ppc <= 9999 && pos.ch !== 0x3a && pos.ch !== 0x0d) {
+          return true;
+        }
+      }
+      if (pc === ZX_ROM_MAIN_4) {
+        this.basicProgramEnded = true;
+        this.finishBasicReport();
+        return false;
+      }
+      if (this.cpu.halted) {
+        if (this.cpu.iff1) {
+          this.cpu.interrupt();
+          frameCycles = 0;
+        } else {
+          return false;
+        }
+      } else {
+        frameCycles += this.cpu.step();
+        if (frameCycles >= TSTATES_PER_FRAME) {
+          this.cpu.interrupt();
+          frameCycles -= TSTATES_PER_FRAME;
+        }
+      }
+    }
+    return false;
+  }
+
+  finishBasicReport(maxSteps = 60000): void {
+    let steps = 0;
+    let frameCycles = 0;
+    while (steps++ < maxSteps) {
+      if (this.cpu.pc === ZX_ROM_WAIT_KEY) break;
+      if (this.cpu.halted) {
+        if (this.cpu.iff1) {
+          this.cpu.interrupt();
+          frameCycles = 0;
+          continue;
+        }
+        break;
+      }
+      frameCycles += this.cpu.step();
+      if (frameCycles >= TSTATES_PER_FRAME) {
+        this.cpu.interrupt();
+        frameCycles -= TSTATES_PER_FRAME;
+      }
+    }
+    let guard = 0;
+    while (this.callStack.some((f) => f.kind === 'INT') && guard++ < 2000) {
+      this.cpu.step();
+    }
+  }
+
+  stepBasicDebug(
+    action: 'into' | 'over' | 'out' | 'to-stmt',
+    mode: 'statement' | 'line',
+    bpAddrSet: Set<number>,
+    bpBasicLines: Set<number>,
+    suppressedBasicBpLine: number | null
+  ): {
+    reason: 'stmt' | 'asm' | 'bp-asm' | 'bp-basic' | 'ended' | 'halted' | 'limit';
+    suppressedBasicBpLine: number | null;
+    lastSubppc: number;
+  } {
+    const start = this.readBasicPosition();
+    const startPc = this.cpu.pc;
+    let curSuppressed = suppressedBasicBpLine;
+    let lastSubppc = start.subppc;
+
+    if (this.basicProgramEnded) {
+      return { reason: 'ended', suppressedBasicBpLine: curSuppressed, lastSubppc };
+    }
+
+    const effectiveAction =
+      action === 'out' && start.errSp >= 0xff54 ? 'over' : action;
+
+    const maxFrames = 30;
+    let frames = 0;
+    let frameCycles = 0;
+    let stepped = false;
+
+    while (frames < maxFrames) {
+      if (this.cpu.halted) {
+        if (this.cpu.iff1) {
+          this.cpu.interrupt();
+          frameCycles = 0;
+          frames += 1;
+          stepped = true;
+        } else {
+          return { reason: 'halted', suppressedBasicBpLine: curSuppressed, lastSubppc };
+        }
+      } else {
+        frameCycles += this.cpu.step();
+        stepped = true;
+        if (frameCycles >= TSTATES_PER_FRAME) {
+          this.cpu.interrupt();
+          frameCycles -= TSTATES_PER_FRAME;
+          frames += 1;
+        }
+      }
+
+      if (!stepped) continue;
+      const pc = this.cpu.pc;
+
+      if (pc === ZX_ROM_MAIN_4) {
+        this.basicProgramEnded = true;
+        this.finishBasicReport();
+        return { reason: 'ended', suppressedBasicBpLine: null, lastSubppc: 0 };
+      }
+
+      if (bpAddrSet.has(pc)) {
+        return { reason: 'bp-asm', suppressedBasicBpLine: curSuppressed, lastSubppc };
+      }
+
+      if (effectiveAction === 'into' && this.sourceMap.has(pc)) {
+        return { reason: 'asm', suppressedBasicBpLine: curSuppressed, lastSubppc };
+      }
+
+      if (pc === ZX_ROM_BASIC_STMT) {
+        const cur = this.readBasicPosition();
+        if (cur.ppc >= 1 && cur.ppc <= 9999 && cur.ch !== 0x3a && cur.ch !== 0x0d) {
+          if (
+            curSuppressed !== null &&
+            (cur.ppc !== curSuppressed || (cur.rawSubppc === 0 && lastSubppc > 0))
+          ) {
+            curSuppressed = null;
+          }
+
+          const enteredLineWithBp =
+            effectiveAction !== 'to-stmt' &&
+            bpBasicLines.has(cur.ppc) &&
+            cur.ppc !== curSuppressed &&
+            (cur.ppc !== start.ppc || (cur.rawSubppc === 0 && start.subppc > 0));
+
+          lastSubppc = cur.rawSubppc;
+
+          if (enteredLineWithBp) {
+            return {
+              reason: 'bp-basic',
+              suppressedBasicBpLine: curSuppressed,
+              lastSubppc,
+            };
+          }
+
+          if (effectiveAction === 'to-stmt') {
+            return { reason: 'stmt', suppressedBasicBpLine: curSuppressed, lastSubppc };
+          }
+
+          if (effectiveAction === 'into') {
+            if (
+              mode === 'statement' ||
+              startPc !== ZX_ROM_BASIC_STMT ||
+              cur.ppc !== start.ppc ||
+              cur.rawSubppc <= start.subppc ||
+              cur.errSp !== start.errSp
+            ) {
+              return { reason: 'stmt', suppressedBasicBpLine: curSuppressed, lastSubppc };
+            }
+          } else if (effectiveAction === 'over') {
+            if (cur.errSp >= start.errSp) {
+              if (
+                mode === 'statement' ||
+                startPc !== ZX_ROM_BASIC_STMT ||
+                cur.ppc !== start.ppc ||
+                cur.rawSubppc <= start.subppc ||
+                cur.errSp > start.errSp
+              ) {
+                return { reason: 'stmt', suppressedBasicBpLine: curSuppressed, lastSubppc };
+              }
+            }
+          } else if (effectiveAction === 'out') {
+            if (cur.errSp > start.errSp) {
+              return { reason: 'stmt', suppressedBasicBpLine: curSuppressed, lastSubppc };
+            }
+          }
+        }
+      }
+    }
+
+    return { reason: 'limit', suppressedBasicBpLine: curSuppressed, lastSubppc };
   }
 
   read(addr: number): number {

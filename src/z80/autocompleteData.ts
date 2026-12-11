@@ -1,6 +1,6 @@
 export interface AutocompleteItem {
   label: string;
-  kind: 'instruction' | 'directive' | 'register' | 'label' | 'constant' | 'file';
+  kind: 'instruction' | 'directive' | 'register' | 'label' | 'constant' | 'file' | 'basic';
   detail: string;
   insertText?: string;
 }

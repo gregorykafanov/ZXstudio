@@ -3,7 +3,10 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
   FileCode2,
+  FileDigit,
   FilePlus,
   FileText,
   Folder,
@@ -27,6 +30,7 @@ interface FileTreeProps {
   onDeleteNode: (id: string) => void;
   getFilePath: (id: string) => string;
   errorFiles: Set<string>;
+  onToggleBuildEnabled?: (id: string) => void;
   onCollapse?: () => void;
   deletedEntries: DeletedEntry[];
   lastDeletedId: string | null;
@@ -45,6 +49,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
   onDeleteNode,
   getFilePath,
   errorFiles,
+  onToggleBuildEnabled,
   onCollapse,
   deletedEntries,
   lastDeletedId,
@@ -140,6 +145,8 @@ export const FileTree: React.FC<FileTreeProps> = ({
         if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
         if (a.name === 'main.asm') return -1;
         if (b.name === 'main.asm') return 1;
+        if (a.name.toLowerCase() === 'basic.bas') return -1;
+        if (b.name.toLowerCase() === 'basic.bas') return 1;
         return a.name.localeCompare(b.name);
       });
 
@@ -149,6 +156,10 @@ export const FileTree: React.FC<FileTreeProps> = ({
           const isFolder = node.type === 'folder';
           const isActive = node.id === activeFileId;
           const isMain = node.parentId === null && node.name === 'main.asm';
+          const isRootBasic = node.parentId === null && node.name.toLowerCase() === 'basic.bas';
+          const isBasicExt = /\.bas$/i.test(node.name);
+          const hasEyeToggle = isMain || isRootBasic;
+          const isBuildDisabled = hasEyeToggle && Boolean(node.disabled);
           const path = getFilePath(node.id);
           const hasError = !isFolder && errorFiles.has(path);
 
@@ -197,12 +208,54 @@ export const FileTree: React.FC<FileTreeProps> = ({
                       </>
                     ) : (
                       <>
-                        <span className="w-3.5 shrink-0" />
+                        {hasEyeToggle ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleBuildEnabled?.(node.id);
+                            }}
+                            title={
+                              isBuildDisabled
+                                ? 'Исключён из сборки (Build and Run) — нажмите, чтобы включить'
+                                : 'Включён в сборку (Build and Run) — нажмите, чтобы исключить'
+                            }
+                            aria-label={
+                              isBuildDisabled
+                                ? `Включить ${node.name} в сборку`
+                                : `Исключить ${node.name} из сборки`
+                            }
+                            aria-pressed={!isBuildDisabled}
+                            className={`flex h-4 w-3.5 shrink-0 items-center justify-center rounded transition-colors cursor-pointer ${
+                              isBuildDisabled
+                                ? 'text-slate-500 hover:bg-white/[0.08] hover:text-slate-200'
+                                : isRootBasic
+                                  ? 'text-fuchsia-400/90 hover:bg-white/[0.08] hover:text-fuchsia-300'
+                                  : 'text-emerald-400/90 hover:bg-white/[0.08] hover:text-emerald-300'
+                            }`}
+                          >
+                            {isBuildDisabled ? (
+                              <EyeOff className="h-3 w-3" />
+                            ) : (
+                              <Eye className="h-3 w-3" />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="w-3.5 shrink-0" />
+                        )}
                         {/\.(txt|md)(?:$|\.)/i.test(node.name) ? (
                           <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                        ) : (
+                        ) : isRootBasic || isBasicExt ? (
                           <FileCode2
                             className={`h-3.5 w-3.5 shrink-0 ${
+                              isBuildDisabled ? 'opacity-50 ' : ''
+                            }${hasError ? 'text-rose-400' : 'text-fuchsia-400'}`}
+                          />
+                        ) : (
+                          <FileDigit
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              isBuildDisabled ? 'opacity-50 ' : ''
+                            }${
                               hasError
                                 ? 'text-rose-400'
                                 : isMain
@@ -215,13 +268,23 @@ export const FileTree: React.FC<FileTreeProps> = ({
                     )}
                     <span
                       className={`truncate font-mono text-[12px] ${
-                        hasError ? 'text-rose-300' : ''
+                        isBuildDisabled ? 'opacity-50 line-through ' : ''
+                      }${
+                        hasError
+                          ? 'text-rose-300'
+                          : isRootBasic || isBasicExt
+                            ? 'text-fuchsia-300'
+                            : ''
                       }`}
                     >
                       {node.name}
                     </span>
                     {isMain && (
-                      <span className="shrink-0 text-[10px] text-emerald-400/90 font-medium">
+                      <span
+                        className={`shrink-0 text-[10px] font-medium ${
+                          isBuildDisabled ? 'text-slate-500' : 'text-emerald-400/90'
+                        }`}
+                      >
                         entry
                       </span>
                     )}
@@ -412,8 +475,10 @@ export const FileTree: React.FC<FileTreeProps> = ({
                         <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
                       ) : /\.(txt|md)(?:$|\.)/i.test(entry.rootName) ? (
                         <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      ) : /\.bas$/i.test(entry.rootName) ? (
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-fuchsia-400" />
                       ) : (
-                        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
+                        <FileDigit className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
                       )}
                       <span className="truncate font-mono">{entry.originalPath}</span>
                       {entry.rootType === 'folder' && (

@@ -7,6 +7,7 @@ export interface ProjectNode {
   parentId: string | null;
   content?: string; // present when type === 'file'
   isOpen?: boolean; // present when type === 'folder'
+  disabled?: boolean; // when true (eye crossed out), excluded from Build and Run
 }
 
 export interface DeletedEntry {

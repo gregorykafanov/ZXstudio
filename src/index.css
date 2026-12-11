@@ -338,6 +338,31 @@ html.light .text-orange-400 {
   color: #ea580c;
 }
 
+html.light .text-fuchsia-200 {
+  color: #86198f;
+}
+
+html.light .text-fuchsia-300 {
+  color: #a21caf;
+}
+
+html.light .text-fuchsia-400,
+html.light .text-fuchsia-400\/90 {
+  color: #c026d3;
+}
+
+html.light .hover\:text-fuchsia-300:hover {
+  color: #86198f;
+}
+
+html.light .bg-fuchsia-500\/20 {
+  background-color: rgba(192, 38, 211, 0.14);
+}
+
+html.light .bg-fuchsia-500\/25 {
+  background-color: rgba(192, 38, 211, 0.18);
+}
+
 /* Soft tinted badges & active row highlights in light mode */
 html.light .bg-sky-500\/15 {
   background-color: rgba(2, 132, 199, 0.12);
@@ -503,6 +528,15 @@ html.dusk .asm-editor-surface .code-highlight-layer .text-rose-200 {
 html.dusk .asm-editor-surface .code-highlight-layer .text-rose-300,
 html.dusk .asm-editor-surface .code-highlight-layer .text-rose-400 {
   color: #be123c;
+}
+
+html.dusk .asm-editor-surface .code-highlight-layer .text-fuchsia-300,
+html.dusk .asm-editor-surface .code-highlight-layer .text-fuchsia-400 {
+  color: #c026d3;
+}
+
+html.dusk .asm-editor-surface .bg-fuchsia-500\/25 {
+  background-color: rgba(192, 38, 211, 0.18);
 }
 
 /* Optional E-Ink / Performance override: disable modal backdrop blur */

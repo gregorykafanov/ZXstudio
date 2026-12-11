@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus } from 'lucide-react';
+import { ListOrdered, Minus, Plus, X } from 'lucide-react';
 import { Breakpoint, CompileDiagnostic } from '../types/ide';
 import {
   AutocompleteItem,
@@ -7,6 +7,7 @@ import {
   Z80_INSTRUCTIONS,
   Z80_REGISTERS,
 } from '../z80/autocompleteData';
+import { BASIC_AUTOCOMPLETE_ITEMS, BASIC_KEYWORD_SET, renumberBasicSource } from '../z80/basic';
 
 export interface ProjectSymbolInfo {
   name: string;
@@ -32,6 +33,11 @@ interface AsmEditorProps {
   breakpoints: Breakpoint[];
   onToggleBreakpoint: (filePath: string, line: number) => void;
   activeDebugLine: number | null; // 1-indexed if paused on this file
+  activeDebugRange?: {
+    colStart: number;
+    colEnd: number;
+    label?: string;
+  } | null;
   diagnostics: CompileDiagnostic[];
   allFilePaths: string[];
   projectSymbols: ProjectSymbolInfo[];
@@ -42,6 +48,12 @@ interface AsmEditorProps {
   keypadActionsRef?: React.MutableRefObject<AsmEditorKeypadActions | null>;
   historySessionId?: number;
   onHistoryStateChange?: (canUndo: boolean, canRedo: boolean) => void;
+  onNotify?: (
+    level: 'info' | 'success' | 'warning' | 'error',
+    message: string,
+    filePath?: string,
+    line?: number
+  ) => void;
 }
 
 export interface AsmEditorKeypadActions {
@@ -227,6 +239,140 @@ function renderHighlightedLine(line: string): React.ReactNode[] {
   return nodes.length > 0 ? nodes : [<span key={0}> </span>];
 }
 
+const BASIC_TOKEN_START_RE = /[:"'@0-9A-Za-z_.(),+\-*/=<>#;]/;
+
+function renderHighlightedBasicLine(line: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+
+  // Highlight leading BASIC line number (1..9999)
+  const leadingLineNo = /^(\s*)([0-9]+)/.exec(line);
+  if (leadingLineNo) {
+    if (leadingLineNo[1]) {
+      nodes.push(<span key={key++}>{leadingLineNo[1]}</span>);
+    }
+    nodes.push(
+      <span key={key++} className="text-cyan-300 font-semibold">
+        {leadingLineNo[2]}
+      </span>
+    );
+    i = leadingLineNo[0].length;
+  }
+
+  while (i < line.length) {
+    const ch = line[i];
+
+    // String literal
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < line.length && line[j] !== '"') j++;
+      if (j < line.length) j++;
+      nodes.push(
+        <span key={key++} className="text-amber-300">
+          {line.slice(i, j)}
+        </span>
+      );
+      i = j;
+      continue;
+    }
+
+    // ASM label / constant reference (@label)
+    if (ch === '@') {
+      const m = /^@[A-Za-z_.][A-Za-z0-9_.]*/.exec(line.slice(i));
+      if (m) {
+        nodes.push(
+          <span key={key++} className="text-violet-300">
+            {m[0]}
+          </span>
+        );
+        i += m[0].length;
+        continue;
+      }
+      nodes.push(
+        <span key={key++} className="text-violet-300">
+          @
+        </span>
+      );
+      i++;
+      continue;
+    }
+
+    // Numeric literal
+    if (/[0-9]/.test(ch)) {
+      const m = /^(?:[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?)/.exec(line.slice(i));
+      if (m) {
+        nodes.push(
+          <span key={key++} className="text-emerald-300">
+            {m[0]}
+          </span>
+        );
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    // Identifiers & Sinclair BASIC keywords (including $ suffix like INKEY$, STR$, CHR$)
+    if (/[A-Za-z]/.test(ch)) {
+      const m = /^[A-Za-z][A-Za-z0-9_]*\$?/.exec(line.slice(i));
+      if (m) {
+        const word = m[0];
+        const up = word.toUpperCase();
+        if (up === 'REM') {
+          nodes.push(
+            <span key={key++} className="text-fuchsia-400">
+              {word}
+            </span>
+          );
+          if (i + word.length < line.length) {
+            nodes.push(
+              <span key={key++} className="italic text-slate-500">
+                {line.slice(i + word.length)}
+              </span>
+            );
+          }
+          break;
+        }
+        if (BASIC_KEYWORD_SET.has(up)) {
+          nodes.push(
+            <span key={key++} className="text-fuchsia-400">
+              {word}
+            </span>
+          );
+        } else {
+          nodes.push(
+            <span key={key++} className="text-slate-100">
+              {word}
+            </span>
+          );
+        }
+        i += word.length;
+        continue;
+      }
+    }
+
+    // Operators & punctuation
+    if (':,;#()+-*/=<>'.includes(ch)) {
+      nodes.push(
+        <span key={key++} className="text-slate-400">
+          {ch}
+        </span>
+      );
+      i++;
+      continue;
+    }
+
+    let j = i + 1;
+    while (j < line.length && !BASIC_TOKEN_START_RE.test(line[j])) {
+      j++;
+    }
+    nodes.push(<span key={key++}>{line.slice(i, j)}</span>);
+    i = j;
+  }
+
+  return nodes.length > 0 ? nodes : [<span key={0}> </span>];
+}
+
 export const AsmEditor: React.FC<AsmEditorProps> = ({
   filePath,
   content,
@@ -234,6 +380,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   breakpoints,
   onToggleBreakpoint,
   activeDebugLine,
+  activeDebugRange,
   diagnostics,
   allFilePaths,
   projectSymbols,
@@ -244,6 +391,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   keypadActionsRef,
   historySessionId = 0,
   onHistoryStateChange,
+  onNotify,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
@@ -272,8 +420,16 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
 
   const lineHeight = Math.round(fontSize * 1.6);
   const fallbackCharWidth = fontSize * 0.6;
+  const [measuredCharWidth, setMeasuredCharWidth] = useState<number | null>(null);
   const gutterWidth = Math.max(56, Math.round(fontSize * 3.9));
   const gutterFontSize = Math.max(10, Math.min(15, Math.round(fontSize * 0.8)));
+
+  useLayoutEffect(() => {
+    if (charMeasureRef.current) {
+      const w = charMeasureRef.current.getBoundingClientRect().width;
+      if (w > 0) setMeasuredCharWidth(w / 10);
+    }
+  }, [fontSize, codeFontWeight]);
 
   useEffect(() => {
     try {
@@ -317,6 +473,8 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
   const [hoverLink, setHoverLink] = useState<LinkTarget | null>(null);
 
   const acPopupRef = useRef<HTMLDivElement>(null);
+  const acListRef = useRef<HTMLDivElement>(null);
+  const acItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const isResizingAcRef = useRef(false);
   const acMetaRef = useRef<{ open: boolean; pos: number; count: number }>({
     open: false,
@@ -361,10 +519,55 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
 
   const lines = useMemo(() => content.split(/\r?\n/), [content]);
 
-  const isPlainTextFile = useMemo(() => {
+  const { isPlainTextFile, isBasicFile } = useMemo(() => {
     const fileName = filePath.split('/').pop() || filePath;
-    return /\.(txt|md)(?:$|\.)/i.test(fileName);
+    return {
+      isPlainTextFile: /\.(txt|md)(?:$|\.)/i.test(fileName),
+      isBasicFile: /\.bas$/i.test(fileName),
+    };
   }, [filePath]);
+
+  // BASIC line renumber popover state
+  const [renumberOpen, setRenumberOpen] = useState(false);
+  const [renumberStart, setRenumberStart] = useState('10');
+  const [renumberStep, setRenumberStep] = useState('10');
+  const [renumberError, setRenumberError] = useState<string | null>(null);
+  const renumberPopoverRef = useRef<HTMLDivElement>(null);
+  const renumberStartInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setRenumberOpen(false);
+    setRenumberError(null);
+  }, [filePath]);
+
+  useEffect(() => {
+    if (!renumberOpen) return;
+    const raf = requestAnimationFrame(() => {
+      renumberStartInputRef.current?.focus();
+      renumberStartInputRef.current?.select();
+    });
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        renumberPopoverRef.current &&
+        !renumberPopoverRef.current.contains(e.target as Node)
+      ) {
+        setRenumberOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setRenumberOpen(false);
+        textareaRef.current?.focus();
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [renumberOpen]);
 
   const emitHistoryState = useCallback(
     (targetPath: string) => {
@@ -532,10 +735,11 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
           </div>
         );
       }
-      let cached = cache.get(line);
+      const cacheKey = `${isBasicFile ? 'B:' : 'A:'}${line}`;
+      let cached = cache.get(cacheKey);
       if (!cached) {
-        cached = renderHighlightedLine(line);
-        cache.set(line, cached);
+        cached = isBasicFile ? renderHighlightedBasicLine(line) : renderHighlightedLine(line);
+        cache.set(cacheKey, cached);
       }
       return (
         <div
@@ -546,7 +750,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
         </div>
       );
     });
-  }, [fastScroll, lines, isPlainTextFile, lineHeight]);
+  }, [fastScroll, lines, isPlainTextFile, isBasicFile, lineHeight]);
 
   // Scroll active debug line or jump request into view
   useEffect(() => {
@@ -590,13 +794,49 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     };
   }, []);
 
-  const getCharWidth = () => {
+  const getCharWidth = useCallback(() => {
     if (charMeasureRef.current) {
       const w = charMeasureRef.current.getBoundingClientRect().width;
       if (w > 0) return w / 10;
     }
     return fallbackCharWidth;
-  };
+  }, [fallbackCharWidth]);
+
+  const ensureCaretVisible = useCallback(
+    (el: HTMLTextAreaElement, caretPos: number) => {
+      const before = el.value.slice(0, caretPos);
+      const lineStart = before.lastIndexOf('\n') + 1;
+      const lineBefore = before.slice(lineStart);
+      const newLineIdx = before.split('\n').length - 1;
+
+      const lineTop = 12 + newLineIdx * lineHeight;
+      const lineBottom = lineTop + lineHeight + 12;
+      if (lineTop - 12 < el.scrollTop) {
+        el.scrollTop = Math.max(0, lineTop - 12);
+      } else if (lineBottom > el.scrollTop + el.clientHeight) {
+        el.scrollTop = lineBottom - el.clientHeight;
+      }
+
+      let visualCol = 0;
+      for (let i = 0; i < lineBefore.length; i++) {
+        visualCol += lineBefore[i] === '\t' ? 4 - (visualCol % 4) : 1;
+      }
+      const charW = getCharWidth();
+      const caretX = 12 + visualCol * charW;
+      const pad = Math.max(24, charW * 3);
+
+      if (caretX <= el.clientWidth - pad) {
+        if (el.scrollLeft > 0) {
+          el.scrollLeft = 0;
+        }
+      } else if (caretX - pad < el.scrollLeft) {
+        el.scrollLeft = Math.max(0, caretX - pad);
+      } else if (caretX + pad > el.scrollLeft + el.clientWidth) {
+        el.scrollLeft = caretX + pad - el.clientWidth;
+      }
+    },
+    [lineHeight, getCharWidth]
+  );
 
   const resolveLinkAtPoint = (clientX: number, clientY: number): LinkTarget | null => {
     if (isPlainTextFile) return null;
@@ -626,12 +866,17 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     }
     if (charIdx < 0 || charIdx >= line.length) return null;
 
-    // Ignore comments
-    const commentStart = line.indexOf(';');
-    if (commentStart !== -1 && charIdx >= commentStart) return null;
+    // Ignore comments (; in ASM, REM in BASIC)
+    if (isBasicFile) {
+      const remM = /\bREM\b/i.exec(line);
+      if (remM && charIdx >= remM.index) return null;
+    } else {
+      const commentStart = line.indexOf(';');
+      if (commentStart !== -1 && charIdx >= commentStart) return null;
+    }
 
-    // 1. Check INCLUDE "path"
-    const incM = /\bINCLUDE\s+["']([^"']+)["']/i.exec(line);
+    // 1. Check INCLUDE "path" (ASM only)
+    const incM = !isBasicFile ? /\bINCLUDE\s+["']([^"']+)["']/i.exec(line) : null;
     if (incM && incM.index !== undefined) {
       const incPath = incM[1];
       const pathStart = line.indexOf(incPath, incM.index);
@@ -863,11 +1108,12 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
           el.focus({ preventScroll: true });
         }
         el.setSelectionRange(nextCaret, nextCaret);
+        ensureCaretVisible(el, nextCaret);
         updateCursorMeta(el);
         handleScroll();
       });
     },
-    [onChange, recordHistory, updateCursorMeta, handleScroll]
+    [onChange, recordHistory, ensureCaretVisible, updateCursorMeta, handleScroll]
   );
 
   const copySelection = useCallback(async (): Promise<boolean> => {
@@ -1209,7 +1455,115 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
     const linePrefix = text.slice(lineStart, pos);
 
-    // Do not show autocomplete inside comments
+    if (isBasicFile) {
+      // Do not autocomplete inside BASIC REM comments or inside unclosed "..." strings
+      if (/(?:^|[\s:0-9])REM(?:\s|$)/i.test(linePrefix)) {
+        setAcOpen(false);
+        return;
+      }
+      const quoteCount = (linePrefix.match(/"/g) || []).length;
+      if (quoteCount % 2 === 1) {
+        setAcOpen(false);
+        return;
+      }
+
+      const globalSymbolItems: AutocompleteItem[] = projectSymbols
+        .filter((s) => !s.name.startsWith('.'))
+        .map((s) => ({
+          label: `@${s.name}`,
+          insertText: `@${s.name}`,
+          kind: s.kind,
+          detail: `${s.kind === 'constant' ? 'Константа' : 'Метка'} (${s.filePath})`,
+        }));
+
+      // Dedicated @label completion (triggers immediately on "@" too)
+      const atMatch = /@([A-Za-z_.][A-Za-z0-9_.]*)?$/.exec(linePrefix);
+      if (atMatch) {
+        const prefix = atMatch[1] ?? '';
+        const up = prefix.toUpperCase();
+        const start = pos - atMatch[0].length;
+        const seen = new Set<string>();
+        const matches = globalSymbolItems.filter((item) => {
+          const symName = item.label.slice(1).toUpperCase();
+          if (seen.has(symName)) return false;
+          seen.add(symName);
+          if (!up) return true;
+          return symName.startsWith(up) || symName.includes(up);
+        });
+        matches.sort((a, b) => {
+          const aUp = a.label.slice(1).toUpperCase();
+          const bUp = b.label.slice(1).toUpperCase();
+          const aStarts = aUp.startsWith(up) ? 0 : 1;
+          const bStarts = bUp.startsWith(up) ? 0 : 1;
+          if (aStarts !== bStarts) return aStarts - bStarts;
+          return a.label.length - b.label.length;
+        });
+
+        if (
+          matches.length === 0 ||
+          (matches.length === 1 && matches[0].label.slice(1).toUpperCase() === up && !force)
+        ) {
+          setAcOpen(false);
+          return;
+        }
+        const nextItems = matches.slice(0, 12);
+        setAcRange({ start, end: pos });
+        setAcItems(nextItems);
+        setAcIndex(0);
+        setAcPos(computePopupPosition(ta, pos, nextItems.length));
+        setAcOpen(true);
+        return;
+      }
+
+      // Word prefix in BASIC: BASIC commands + ASM labels (NO Z80 opcodes/directives/registers)
+      const wordMatch = /([A-Za-z_][A-Za-z0-9_$]*)$/.exec(linePrefix);
+      if (!wordMatch && !force) {
+        setAcOpen(false);
+        return;
+      }
+      const prefix = wordMatch ? wordMatch[1] : '';
+      if (prefix.length < 1 && !force) {
+        setAcOpen(false);
+        return;
+      }
+
+      const start = pos - prefix.length;
+      const up = prefix.toUpperCase();
+      const pool = [...BASIC_AUTOCOMPLETE_ITEMS, ...globalSymbolItems];
+      const seen = new Set<string>();
+      const matches = pool.filter((item) => {
+        const k = `${item.kind}:${item.label.toUpperCase()}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        if (!up) return true;
+        const raw = item.label.startsWith('@') ? item.label.slice(1).toUpperCase() : item.label.toUpperCase();
+        return raw.startsWith(up) || raw.includes(up);
+      });
+
+      matches.sort((a, b) => {
+        const aRaw = a.label.startsWith('@') ? a.label.slice(1).toUpperCase() : a.label.toUpperCase();
+        const bRaw = b.label.startsWith('@') ? b.label.slice(1).toUpperCase() : b.label.toUpperCase();
+        const aStarts = aRaw.startsWith(up) ? 0 : 1;
+        const bStarts = bRaw.startsWith(up) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+        return a.label.length - b.label.length;
+      });
+
+      if (matches.length === 0 || (matches.length === 1 && matches[0].label.toUpperCase() === up && !force)) {
+        setAcOpen(false);
+        return;
+      }
+
+      const nextItems = matches.slice(0, 10);
+      setAcRange({ start, end: pos });
+      setAcItems(nextItems);
+      setAcIndex(0);
+      setAcPos(computePopupPosition(ta, pos, nextItems.length));
+      setAcOpen(true);
+      return;
+    }
+
+    // ASM mode: do not show autocomplete inside comments
     if (linePrefix.includes(';')) {
       setAcOpen(false);
       return;
@@ -1317,6 +1671,30 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     };
   }, [acOpen, acItems.length, acRange.end, acWidth, computePopupPosition]);
 
+  useLayoutEffect(() => {
+    if (!acOpen || acItems.length === 0) return;
+    const listEl = acListRef.current;
+    const itemEl = acItemRefs.current[acIndex];
+    if (!listEl || !itemEl) return;
+
+    if (acIndex === 0) {
+      listEl.scrollTop = 0;
+      return;
+    }
+    if (acIndex === acItems.length - 1) {
+      listEl.scrollTop = Math.max(0, listEl.scrollHeight - listEl.clientHeight);
+      return;
+    }
+
+    const listRect = listEl.getBoundingClientRect();
+    const itemRect = itemEl.getBoundingClientRect();
+    if (itemRect.top < listRect.top) {
+      listEl.scrollTop += itemRect.top - listRect.top;
+    } else if (itemRect.bottom > listRect.bottom) {
+      listEl.scrollTop += itemRect.bottom - listRect.bottom;
+    }
+  }, [acOpen, acIndex, acItems]);
+
   const acceptAutocomplete = (item: AutocompleteItem) => {
     const ta = textareaRef.current;
     if (!ta) return;
@@ -1418,7 +1796,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
       const end = ta.selectionEnd;
       const lineStart = value.lastIndexOf('\n', start - 1) + 1;
       const beforeCursorOnLine = value.slice(lineStart, start);
-      const indent = getEnterAutoIndent(beforeCursorOnLine, isPlainTextFile);
+      const indent = getEnterAutoIndent(beforeCursorOnLine, isPlainTextFile || isBasicFile);
       const insertion = '\n' + indent;
       const nextVal = value.slice(0, start) + insertion + value.slice(end);
       const nextCaret = start + insertion.length;
@@ -1429,11 +1807,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
         const el = textareaRef.current;
         if (!el) return;
         el.setSelectionRange(nextCaret, nextCaret);
-        const newLineIdx = el.value.slice(0, nextCaret).split('\n').length - 1;
-        const lineBottom = 12 + (newLineIdx + 1) * lineHeight + 12;
-        if (lineBottom > el.scrollTop + el.clientHeight) {
-          el.scrollTop = lineBottom - el.clientHeight;
-        }
+        ensureCaretVisible(el, nextCaret);
         updateCursorMeta(el);
         handleScroll();
       });
@@ -1472,6 +1846,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
     label: { text: 'LBL', cls: 'text-violet-300' },
     constant: { text: 'EQU', cls: 'text-emerald-300' },
     file: { text: 'FILE', cls: 'text-amber-300' },
+    basic: { text: 'BAS', cls: 'text-fuchsia-400' },
   };
 
   return (
@@ -1599,7 +1974,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
           >
             <div
               ref={highlightContentRef}
-              className="code-highlight-layer whitespace-pre"
+              className="code-highlight-layer relative whitespace-pre"
               style={{
                 padding: '12px',
                 fontSize: `${fontSize}px`,
@@ -1609,6 +1984,34 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                 transform: `translate3d(${-(fastScroll ? scrollPosRef.current.left : scrollLeft)}px, ${-(fastScroll ? scrollPosRef.current.top : scrollTop)}px, 0)`,
               }}
             >
+              {activeDebugLine !== null &&
+                activeDebugRange &&
+                activeDebugRange.colEnd > activeDebugRange.colStart && (() => {
+                  const targetLineText = lines[activeDebugLine - 1] ?? '';
+                  const toVisualCol = (col: number) => {
+                    const clamped = Math.max(0, Math.min(targetLineText.length, col));
+                    let v = 0;
+                    for (let k = 0; k < clamped; k++) {
+                      v += targetLineText[k] === '\t' ? 4 - (v % 4) : 1;
+                    }
+                    return v;
+                  };
+                  const vStart = toVisualCol(activeDebugRange.colStart);
+                  const vEnd = toVisualCol(activeDebugRange.colEnd);
+                  const cw = measuredCharWidth ?? fallbackCharWidth;
+                  return (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute rounded-[2px] bg-fuchsia-500/25 shadow-[inset_0_-2px_0_0_rgba(232,121,249,0.9)]"
+                      style={{
+                        top: `${12 + (activeDebugLine - 1) * lineHeight}px`,
+                        left: `${12 + vStart * cw}px`,
+                        width: `${Math.max(cw, (vEnd - vStart) * cw)}px`,
+                        height: `${lineHeight}px`,
+                      }}
+                    />
+                  );
+                })()}
               {fastScroll && memoizedRenderedLines
                 ? hoverLink
                   ? memoizedRenderedLines.map((rendered, idx) => {
@@ -1617,16 +2020,17 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                       const before = line.slice(0, hoverLink.startCol);
                       const mid = line.slice(hoverLink.startCol, hoverLink.endCol);
                       const after = line.slice(hoverLink.endCol);
+                      const hl = isBasicFile ? renderHighlightedBasicLine : renderHighlightedLine;
                       return (
                         <div
                           key={idx}
                           style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
                         >
-                          {before && renderHighlightedLine(before)}
+                          {before && hl(before)}
                           <span className="underline decoration-sky-400 decoration-2 underline-offset-2 text-sky-300">
                             {mid}
                           </span>
-                          {after && renderHighlightedLine(after)}
+                          {after && hl(after)}
                         </div>
                       );
                     })
@@ -1642,6 +2046,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                         </div>
                       );
                     }
+                    const hl = isBasicFile ? renderHighlightedBasicLine : renderHighlightedLine;
                     if (hoverLink && hoverLink.lineIdx === idx) {
                       const before = line.slice(0, hoverLink.startCol);
                       const mid = line.slice(hoverLink.startCol, hoverLink.endCol);
@@ -1651,11 +2056,11 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                           key={idx}
                           style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
                         >
-                          {before && renderHighlightedLine(before)}
+                          {before && hl(before)}
                           <span className="underline decoration-sky-400 decoration-2 underline-offset-2 text-sky-300">
                             {mid}
                           </span>
-                          {after && renderHighlightedLine(after)}
+                          {after && hl(after)}
                         </div>
                       );
                     }
@@ -1664,7 +2069,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                         key={idx}
                         style={{ height: `${lineHeight}px`, lineHeight: `${lineHeight}px` }}
                       >
-                        {renderHighlightedLine(line)}
+                        {hl(line)}
                       </div>
                     );
                   })}
@@ -1692,7 +2097,7 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
               ) {
                 const prevLineStart = nextValue.lastIndexOf('\n', pos - 2) + 1;
                 const prevLine = nextValue.slice(prevLineStart, pos - 1);
-                const autoIndent = getEnterAutoIndent(prevLine, isPlainTextFile);
+                const autoIndent = getEnterAutoIndent(prevLine, isPlainTextFile || isBasicFile);
                 if (autoIndent.length > 0) {
                   nextValue = nextValue.slice(0, pos) + autoIndent + nextValue.slice(pos);
                   const nextCaret = pos + autoIndent.length;
@@ -1703,16 +2108,18 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                     const el = textareaRef.current;
                     if (!el) return;
                     el.setSelectionRange(nextCaret, nextCaret);
-                    const newLineIdx = el.value.slice(0, nextCaret).split('\n').length - 1;
-                    const lineBottom = 12 + (newLineIdx + 1) * lineHeight + 12;
-                    if (lineBottom > el.scrollTop + el.clientHeight) {
-                      el.scrollTop = lineBottom - el.clientHeight;
-                    }
+                    ensureCaretVisible(el, nextCaret);
                     updateCursorMeta(el);
                     handleScroll();
                   });
                   return;
                 }
+                requestAnimationFrame(() => {
+                  const el = textareaRef.current;
+                  if (!el) return;
+                  ensureCaretVisible(el, pos);
+                  handleScroll();
+                });
               }
 
               const prevSel = lastSelectionRef.current;
@@ -1814,13 +2221,16 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
                 maxHeight: `${acPos.maxHeight}px`,
               }}
             >
-              <div className="min-h-0 flex-1 max-h-52 overflow-y-auto py-1">
+              <div ref={acListRef} className="min-h-0 flex-1 max-h-52 overflow-y-auto py-1">
                 {acItems.map((item, idx) => {
                   const selected = idx === acIndex;
                   const badge = kindBadge[item.kind];
                   return (
                     <button
                       key={`${item.kind}-${item.label}`}
+                      ref={(el) => {
+                        acItemRefs.current[idx] = el;
+                      }}
                       type="button"
                       onMouseDown={(e) => {
                         e.preventDefault();
@@ -1919,14 +2329,222 @@ export const AsmEditor: React.FC<AsmEditorProps> = ({
             Ln {cursorLine}, Col {cursorCol}
           </span>
           {activeDebugLine !== null && (
-            <span className="shrink-0 text-sky-400">Paused at ln {activeDebugLine}</span>
+            <span className="shrink-0 text-sky-400">
+              Paused at ln {activeDebugLine}
+              {activeDebugRange?.label ? ` · ${activeDebugRange.label}` : ''}
+            </span>
           )}
           {hoverLink && (
             <span className="truncate text-sky-300">→ {hoverLink.label}</span>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div ref={renumberPopoverRef} className="relative flex shrink-0 items-center gap-0.5">
+          {isBasicFile && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setRenumberError(null);
+                  setRenumberOpen((v) => !v);
+                }}
+                aria-expanded={renumberOpen}
+                aria-label="Перенумеровать строки BASIC"
+                title="Перенумеровать строки BASIC (10, 20… или 1, 2…)"
+                className={`flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-sans transition-colors whitespace-nowrap cursor-pointer ${
+                  renumberOpen
+                    ? 'bg-fuchsia-500/20 text-fuchsia-200'
+                    : 'text-slate-300 hover:bg-white/[0.08] hover:text-fuchsia-300'
+                }`}
+              >
+                <ListOrdered className="h-3.5 w-3.5 text-fuchsia-400" />
+                <span>Нумерация</span>
+              </button>
+              <div className="mx-1 h-3.5 w-px bg-[#232A3B]" />
+
+              {renumberOpen && (() => {
+                const startVal = Number.parseInt(renumberStart, 10);
+                const stepVal = Number.parseInt(renumberStep, 10);
+                const validNums =
+                  Number.isInteger(startVal) &&
+                  startVal >= 1 &&
+                  startVal <= 9999 &&
+                  Number.isInteger(stepVal) &&
+                  stepVal >= 1 &&
+                  stepVal <= 9999;
+
+                const applyRenumber = () => {
+                  const s = Number.parseInt(renumberStart, 10);
+                  const st = Number.parseInt(renumberStep, 10);
+                  const res = renumberBasicSource(content, s, st);
+                  if (!res.success) {
+                    setRenumberError(res.error || 'Не удалось перенумеровать строки.');
+                    return;
+                  }
+                  if (res.renumberedCount === 0) {
+                    setRenumberOpen(false);
+                    onNotify?.('info', 'В файле нет строк BASIC для перенумерации.', filePath);
+                    return;
+                  }
+                  if (res.source !== content) {
+                    recordHistory(
+                      content,
+                      lastSelectionRef.current.start,
+                      lastSelectionRef.current.end,
+                      'discrete'
+                    );
+                    onChange(res.source);
+                    onNotify?.(
+                      'success',
+                      `Перенумерация BASIC: строк ${res.renumberedCount}, обновлено переходов ${res.updatedRefsCount} (старт ${s}, шаг ${st}).`,
+                      filePath
+                    );
+                  } else {
+                    onNotify?.(
+                      'info',
+                      `Нумерация уже соответствует шагу ${st} со строки ${s}.`,
+                      filePath
+                    );
+                  }
+                  for (const w of res.warnings) {
+                    onNotify?.('warning', w, filePath);
+                  }
+                  setRenumberError(null);
+                  setRenumberOpen(false);
+                  requestAnimationFrame(() => {
+                    textareaRef.current?.focus();
+                  });
+                };
+
+                return (
+                  <div
+                    role="dialog"
+                    aria-label="Перенумерация строк BASIC"
+                    className="absolute bottom-full right-0 mb-1.5 z-50 w-64 rounded-md border border-[#2C354A] bg-[#141925] p-3 font-sans text-xs text-slate-200 shadow-2xl"
+                  >
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-100">Перенумерация BASIC</span>
+                      <button
+                        type="button"
+                        onClick={() => setRenumberOpen(false)}
+                        aria-label="Закрыть"
+                        className="rounded p-0.5 text-slate-400 hover:bg-white/[0.08] hover:text-slate-100 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="mb-2.5 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenumberStart('1');
+                          setRenumberStep('1');
+                          setRenumberError(null);
+                        }}
+                        className={`flex-1 rounded border border-[#232A3B] px-2 py-1 text-[11px] font-mono transition-colors cursor-pointer ${
+                          renumberStart === '1' && renumberStep === '1'
+                            ? 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/40'
+                            : 'bg-[#0B0E14] text-slate-300 hover:text-slate-100'
+                        }`}
+                      >
+                        1, 2, 3…
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenumberStart('10');
+                          setRenumberStep('10');
+                          setRenumberError(null);
+                        }}
+                        className={`flex-1 rounded border border-[#232A3B] px-2 py-1 text-[11px] font-mono transition-colors cursor-pointer ${
+                          renumberStart === '10' && renumberStep === '10'
+                            ? 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/40'
+                            : 'bg-[#0B0E14] text-slate-300 hover:text-slate-100'
+                        }`}
+                      >
+                        10, 20, 30…
+                      </button>
+                    </div>
+
+                    <div className="mb-2 grid grid-cols-2 gap-2">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-400">Начать с</span>
+                        <input
+                          ref={renumberStartInputRef}
+                          type="number"
+                          min={1}
+                          max={9999}
+                          value={renumberStart}
+                          onChange={(e) => {
+                            setRenumberStart(e.target.value);
+                            setRenumberError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              applyRenumber();
+                            }
+                          }}
+                          className="w-full rounded border border-[#2C354A] bg-[#0B0E14] px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-fuchsia-400"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-400">Шаг</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={9999}
+                          value={renumberStep}
+                          onChange={(e) => {
+                            setRenumberStep(e.target.value);
+                            setRenumberError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              applyRenumber();
+                            }
+                          }}
+                          className="w-full rounded border border-[#2C354A] bg-[#0B0E14] px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-fuchsia-400"
+                        />
+                      </label>
+                    </div>
+
+                    {validNums && (
+                      <div className="mb-2 text-[11px] text-slate-400 font-mono">
+                        Пример: {startVal}, {startVal + stepVal}, {startVal + stepVal * 2}…
+                      </div>
+                    )}
+
+                    {renumberError && (
+                      <div className="mb-2 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[11px] leading-snug text-rose-300">
+                        {renumberError}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setRenumberOpen(false)}
+                        className="rounded border border-[#232A3B] bg-[#0B0E14] px-2.5 py-1 text-[11px] text-slate-300 transition-colors hover:text-slate-100 cursor-pointer"
+                      >
+                        Отмена
+                      </button>
+                      <button
+                        type="button"
+                        onClick={applyRenumber}
+                        className="rounded bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 transition-colors hover:bg-sky-400 cursor-pointer"
+                      >
+                        Применить
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+            </>
+          )}
+
           <button
             type="button"
             onClick={zoomOut}
