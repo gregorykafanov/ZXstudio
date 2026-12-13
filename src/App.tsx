@@ -6,6 +6,7 @@ import {
   Binary,
   ChevronLeft,
   ChevronRight,
+  FolderOpen,
   Moon,
   Pause,
   Play,
@@ -27,9 +28,21 @@ import { FileTree } from './components/FileTree';
 import { HelpModal } from './components/HelpModal';
 import { NumberConverterModal } from './components/NumberConverterModal';
 import { ProjectModal } from './components/ProjectModal';
+import { ProjectsModal } from './components/ProjectsModal';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { ResizeHandle } from './components/ResizeHandle';
 import { DEMO_PROJECT_NODES, PROJECT_TEMPLATES } from './fs/defaultProject';
+import {
+  createProjectId,
+  deleteStoredProject,
+  extractProjectMeta,
+  getStoredProject,
+  listStoredProjects,
+  saveStoredProject,
+  StoredProjectMeta,
+  StoredProjectRecord,
+} from './fs/projectStorage';
+import { createZipBlob, ZipEntryInput } from './fs/zipBuilder';
 import {
   AssemblyResult,
   BootMode,
@@ -73,14 +86,19 @@ const STORAGE_KEY_OPTIMIZATIONS = 'zxstudio_optimizations_v1';
 const STORAGE_KEY_FLOAT_KEYS = 'zxstudio_float_keys_v1';
 const STORAGE_KEY_VIRTUAL_KEYPAD = 'zxstudio_virtual_keypad_v1';
 const STORAGE_KEY_BASIC_STEP_MODE = 'zxstudio_basic_step_mode_v1';
+const STORAGE_KEY_ACTIVE_PROJECT_ID = 'zxstudio_active_project_id_v1';
 
 interface SavedWorkspace {
+  projectId?: string;
   projectName: string;
   nodes: ProjectNode[];
   breakpoints: Breakpoint[];
   activeFileId: string;
   openTabIds: string[];
   selectedTemplateId: string;
+  bootMode?: BootMode;
+  deletedEntries?: DeletedEntry[];
+  updatedAt?: number;
 }
 
 function getProjectFileName(projectName: string): string {
@@ -94,7 +112,44 @@ function getProjectFileName(projectName: string): string {
   return `${base}.zxstudio.json`;
 }
 
-function loadInitialWorkspace(): SavedWorkspace {
+function serializeProjectExportJson(record: {
+  projectName: string;
+  nodes: ProjectNode[];
+  breakpoints: Breakpoint[];
+  activeFileId: string;
+  openTabIds: string[];
+  updatedAt?: number;
+}): string {
+  return JSON.stringify(
+    {
+      format: 'zxstudio-project',
+      version: 1,
+      projectName: record.projectName.trim() || 'zxstudio-project',
+      savedAt:
+        typeof record.updatedAt === 'number'
+          ? new Date(record.updatedAt).toISOString()
+          : new Date().toISOString(),
+      nodes: record.nodes,
+      breakpoints: record.breakpoints,
+      activeFileId: record.activeFileId,
+      openTabIds: record.openTabIds,
+    },
+    null,
+    2
+  );
+}
+
+function loadInitialWorkspace(): SavedWorkspace & {
+  projectId: string;
+  updatedAt: number;
+} {
+  let storedId = '';
+  try {
+    storedId = localStorage.getItem(STORAGE_KEY_ACTIVE_PROJECT_ID) || '';
+  } catch {
+    // ignore
+  }
+
   try {
     const rawWs = localStorage.getItem(STORAGE_KEY_WORKSPACE);
     if (rawWs) {
@@ -112,6 +167,10 @@ function loadInitialWorkspace(): SavedWorkspace {
             ? parsed.activeFileId
             : fallback.id;
         return {
+          projectId:
+            typeof parsed.projectId === 'string' && parsed.projectId
+              ? parsed.projectId
+              : storedId || createProjectId(),
           projectName: typeof parsed.projectName === 'string' && parsed.projectName.trim()
             ? parsed.projectName
             : 'zxstudio-project',
@@ -120,6 +179,9 @@ function loadInitialWorkspace(): SavedWorkspace {
           activeFileId,
           openTabIds: validTabs.length > 0 ? validTabs : [activeFileId],
           selectedTemplateId: parsed.selectedTemplateId || 'demo-multi',
+          bootMode: parsed.bootMode === 'fast' || parsed.bootMode === 'rom' ? parsed.bootMode : undefined,
+          deletedEntries: Array.isArray(parsed.deletedEntries) ? parsed.deletedEntries : undefined,
+          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
         };
       }
     }
@@ -135,12 +197,14 @@ function loadInitialWorkspace(): SavedWorkspace {
           nodes.find((n: ProjectNode) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null) ||
           nodes.find((n: ProjectNode) => n.type === 'file')!;
         return {
+          projectId: storedId || createProjectId(),
           projectName: 'zxstudio-project',
           nodes,
           breakpoints: Array.isArray(breakpoints) ? breakpoints : [],
           activeFileId: fallback.id,
           openTabIds: [fallback.id],
           selectedTemplateId: 'demo-multi',
+          updatedAt: Date.now(),
         };
       }
     }
@@ -152,12 +216,14 @@ function loadInitialWorkspace(): SavedWorkspace {
     DEMO_PROJECT_NODES.find((n) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null) ||
     DEMO_PROJECT_NODES[0];
   return {
+    projectId: storedId || createProjectId(),
     projectName: 'zxstudio-project',
     nodes: DEMO_PROJECT_NODES,
     breakpoints: [],
     activeFileId: main.id,
     openTabIds: [main.id],
     selectedTemplateId: 'demo-multi',
+    updatedAt: Date.now(),
   };
 }
 
@@ -198,6 +264,7 @@ export default function App() {
   const [nodes, setNodes] = useState<ProjectNode[]>(initialWs.nodes);
   const [breakpoints, setBreakpoints] = useState<Breakpoint[]>(initialWs.breakpoints);
   const [deletedEntries, setDeletedEntries] = useState<DeletedEntry[]>(() => {
+    if (Array.isArray(initialWs.deletedEntries)) return initialWs.deletedEntries;
     try {
       const raw = localStorage.getItem(STORAGE_KEY_TRASH);
       if (raw) {
@@ -218,14 +285,56 @@ export default function App() {
     [nodes]
   );
 
+  const [activeProjectId, setActiveProjectId] = useState<string>(initialWs.projectId);
+  const activeProjectIdRef = useRef<string>(initialWs.projectId);
+  activeProjectIdRef.current = activeProjectId;
+  const activeProjectCreatedAtRef = useRef<number>(initialWs.updatedAt);
+
   const [projectName, setProjectName] = useState<string>(initialWs.projectName);
   const [activeFileId, setActiveFileId] = useState<string>(initialWs.activeFileId);
   const [openTabIds, setOpenTabIds] = useState<string[]>(initialWs.openTabIds);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(initialWs.selectedTemplateId);
+  const [bootMode, setBootMode] = useState<BootMode>(() => {
+    if (initialWs.bootMode) return initialWs.bootMode;
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_BOOT_MODE);
+      if (saved === 'fast' || saved === 'rom') return saved;
+    } catch {
+      // ignore
+    }
+    return 'rom';
+  });
+  const bootModeRef = useRef<BootMode>(bootMode);
+  bootModeRef.current = bootMode;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_BOOT_MODE, bootMode);
+    } catch {
+      // ignore
+    }
+  }, [bootMode]);
+
+  const [projectMetas, setProjectMetas] = useState<StoredProjectMeta[]>(() => [
+    extractProjectMeta({
+      id: initialWs.projectId,
+      projectName: initialWs.projectName,
+      nodes: initialWs.nodes,
+      breakpoints: initialWs.breakpoints,
+      activeFileId: initialWs.activeFileId,
+      openTabIds: initialWs.openTabIds,
+      selectedTemplateId: initialWs.selectedTemplateId,
+      bootMode: initialWs.bootMode ?? 'rom',
+      deletedEntries: initialWs.deletedEntries ?? [],
+      createdAt: initialWs.updatedAt,
+      updatedAt: initialWs.updatedAt,
+    }),
+  ]);
   const [mobilePane, setMobilePane] = useState<'editor' | 'emulator'>('editor');
   const [helpOpen, setHelpOpen] = useState(false);
   const [converterOpen, setConverterOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [projectsModalOpen, setProjectsModalOpen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light' | 'dusk'>(() => {
     try {
@@ -583,40 +692,95 @@ export default function App() {
     [lockLayout]
   );
 
-  // Persist complete project workspace (name, files, tabs, active file, template, breakpoints)
+  // Persist complete project workspace (localStorage fast mirror + IndexedDB multi-project DB)
   const workspaceSnapshotRef = useRef<SavedWorkspace>({
+    projectId: activeProjectId,
     projectName,
     nodes,
     breakpoints,
     activeFileId,
     openTabIds,
     selectedTemplateId,
+    bootMode,
+    deletedEntries,
   });
   workspaceSnapshotRef.current = {
+    projectId: activeProjectId,
     projectName,
     nodes,
     breakpoints,
     activeFileId,
     openTabIds,
     selectedTemplateId,
+    bootMode,
+    deletedEntries,
   };
 
+  const buildCurrentProjectRecord = useCallback((now = Date.now()): StoredProjectRecord => {
+    const snap = workspaceSnapshotRef.current;
+    return {
+      id: activeProjectIdRef.current,
+      projectName: snap.projectName,
+      nodes: snap.nodes,
+      breakpoints: snap.breakpoints,
+      activeFileId: snap.activeFileId,
+      openTabIds: snap.openTabIds,
+      selectedTemplateId: snap.selectedTemplateId,
+      bootMode: bootModeRef.current,
+      deletedEntries: snap.deletedEntries ?? [],
+      createdAt: activeProjectCreatedAtRef.current,
+      updatedAt: now,
+    };
+  }, []);
+
+  const dbBootstrappedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
+
+  const writeLocalMirror = useCallback((record: StoredProjectRecord) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_ACTIVE_PROJECT_ID, record.id);
+      localStorage.setItem(
+        STORAGE_KEY_WORKSPACE,
+        JSON.stringify({
+          projectId: record.id,
+          projectName: record.projectName,
+          nodes: record.nodes,
+          breakpoints: record.breakpoints,
+          activeFileId: record.activeFileId,
+          openTabIds: record.openTabIds,
+          selectedTemplateId: record.selectedTemplateId,
+          bootMode: record.bootMode,
+          deletedEntries: record.deletedEntries,
+          updatedAt: record.updatedAt,
+        } satisfies SavedWorkspace)
+      );
+      localStorage.setItem(STORAGE_KEY_NODES, JSON.stringify(record.nodes));
+      localStorage.setItem(STORAGE_KEY_BPS, JSON.stringify(record.breakpoints));
+      localStorage.setItem(STORAGE_KEY_TRASH, JSON.stringify(record.deletedEntries));
+    } catch {
+      // ignore localStorage quota errors — IndexedDB persists full project
+    }
+  }, []);
 
   const flushWorkspace = useCallback(() => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    try {
-      const snap = workspaceSnapshotRef.current;
-      localStorage.setItem(STORAGE_KEY_WORKSPACE, JSON.stringify(snap));
-      localStorage.setItem(STORAGE_KEY_NODES, JSON.stringify(snap.nodes));
-      localStorage.setItem(STORAGE_KEY_BPS, JSON.stringify(snap.breakpoints));
-    } catch {
-      // ignore
+    const record = buildCurrentProjectRecord(Date.now());
+    writeLocalMirror(record);
+    const nextMeta = extractProjectMeta(record);
+    setProjectMetas((prev) => {
+      const idx = prev.findIndex((p) => p.id === record.id);
+      if (idx === -1) return [nextMeta, ...prev];
+      const copy = [...prev];
+      copy[idx] = nextMeta;
+      return copy;
+    });
+    if (dbBootstrappedRef.current) {
+      void saveStoredProject(record);
     }
-  }, []);
+  }, [buildCurrentProjectRecord, writeLocalMirror]);
 
   useEffect(() => {
     if (optimizations.debounceSave) {
@@ -636,23 +800,18 @@ export default function App() {
     }
     flushWorkspace();
   }, [
+    activeProjectId,
     projectName,
     nodes,
     breakpoints,
     activeFileId,
     openTabIds,
     selectedTemplateId,
+    bootMode,
+    deletedEntries,
     optimizations.debounceSave,
     flushWorkspace,
   ]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_TRASH, JSON.stringify(deletedEntries));
-    } catch {
-      // ignore
-    }
-  }, [deletedEntries]);
 
   useEffect(() => {
     if (!lastDeletedId) return;
@@ -702,25 +861,6 @@ export default function App() {
   const [audioMuted, setAudioMuted] = useState(true);
 
   const [logs, setLogs] = useState<ConsoleEntry[]>([]);
-  const [bootMode, setBootMode] = useState<BootMode>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_BOOT_MODE);
-      if (saved === 'fast' || saved === 'rom') return saved;
-    } catch {
-      // ignore
-    }
-    return 'rom';
-  });
-  const bootModeRef = useRef<BootMode>(bootMode);
-  bootModeRef.current = bootMode;
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_BOOT_MODE, bootMode);
-    } catch {
-      // ignore
-    }
-  }, [bootMode]);
   const [jumpRequest, setJumpRequest] = useState<{
     filePath: string;
     line: number;
@@ -937,7 +1077,73 @@ export default function App() {
     [fileIdByPath]
   );
 
-  // Initial screen render on mount
+  // Apply a stored project record into active editor/emulator state
+  const applyProjectRecord = useCallback(
+    (record: StoredProjectRecord) => {
+      const fileIds = new Set(record.nodes.filter((n) => n.type === 'file').map((n) => n.id));
+      const fallback =
+        record.nodes.find((n) => n.type === 'file' && n.name === 'main.asm' && n.parentId === null) ||
+        record.nodes.find((n) => n.type === 'file')!;
+      const validTabs = record.openTabIds.filter((id) => fileIds.has(id));
+      const nextActive = fileIds.has(record.activeFileId) ? record.activeFileId : fallback.id;
+      const nextTabs = validTabs.length > 0 ? validTabs : [nextActive];
+      const nextBoot: BootMode = record.bootMode === 'fast' ? 'fast' : 'rom';
+
+      activeProjectIdRef.current = record.id;
+      activeProjectCreatedAtRef.current = record.createdAt;
+      bootModeRef.current = nextBoot;
+      workspaceSnapshotRef.current = {
+        projectId: record.id,
+        projectName: record.projectName,
+        nodes: record.nodes,
+        breakpoints: record.breakpoints,
+        activeFileId: nextActive,
+        openTabIds: nextTabs,
+        selectedTemplateId: record.selectedTemplateId,
+        bootMode: nextBoot,
+        deletedEntries: record.deletedEntries,
+      };
+      writeLocalMirror({
+        ...record,
+        activeFileId: nextActive,
+        openTabIds: nextTabs,
+        bootMode: nextBoot,
+      });
+
+      setStatus('idle');
+      setAssembly(null);
+      assemblyRef.current = null;
+      setBasicSourceMap(null);
+      basicSourceMapRef.current = null;
+      basicBytesRef.current = null;
+      buildTargetKindRef.current = null;
+      suppressedBasicBpLineRef.current = null;
+      lastBasicSubppcRef.current = 0;
+      setPrevCpuSnap(null);
+
+      setActiveProjectId(record.id);
+      setProjectName(record.projectName);
+      setNodes(record.nodes);
+      setBreakpoints(record.breakpoints);
+      setDeletedEntries(record.deletedEntries);
+      setLastDeletedId(null);
+      setSelectedTemplateId(record.selectedTemplateId);
+      setBootMode(nextBoot);
+      setActiveFileId(nextActive);
+      setOpenTabIds(nextTabs);
+      setEditorSessionId((s) => s + 1);
+
+      if (nextBoot === 'rom') {
+        machine.bootRomToBasicReady(90);
+      } else {
+        machine.resetMachine(0x8000);
+      }
+      syncUiFromMachine(false);
+    },
+    [machine, syncUiFromMachine, writeLocalMirror]
+  );
+
+  // Initial screen render & IndexedDB multi-project bootstrap / localStorage migration
   useEffect(() => {
     if (bootModeRef.current === 'rom') {
       machine.bootRomToBasicReady(90);
@@ -945,7 +1151,61 @@ export default function App() {
       machine.resetMachine(0x8000);
     }
     syncUiFromMachine(false);
-  }, [machine, syncUiFromMachine]);
+
+    let cancelled = false;
+    void (async () => {
+      const dbProjects = await listStoredProjects();
+      if (cancelled) return;
+
+      if (dbProjects.length === 0) {
+        // First run with IndexedDB: migrate current localStorage workspace seamlessly
+        const initialRecord = buildCurrentProjectRecord(initialWs.updatedAt || Date.now());
+        await saveStoredProject(initialRecord);
+        if (cancelled) return;
+        writeLocalMirror(initialRecord);
+        setProjectMetas([extractProjectMeta(initialRecord)]);
+        dbBootstrappedRef.current = true;
+        return;
+      }
+
+      let storedActiveId = '';
+      try {
+        storedActiveId = localStorage.getItem(STORAGE_KEY_ACTIVE_PROJECT_ID) || '';
+      } catch {
+        // ignore
+      }
+
+      const target =
+        dbProjects.find((p) => p.id === storedActiveId) ??
+        dbProjects[0];
+
+      const localWasSameProject = target.id === activeProjectIdRef.current;
+      const localUpdatedAt = initialWs.updatedAt || 0;
+
+      if (localWasSameProject && localUpdatedAt > target.updatedAt) {
+        const mergedRecord = buildCurrentProjectRecord(localUpdatedAt);
+        mergedRecord.createdAt = target.createdAt;
+        activeProjectCreatedAtRef.current = target.createdAt;
+        await saveStoredProject(mergedRecord);
+        if (cancelled) return;
+        const refreshed = dbProjects.map((p) => (p.id === mergedRecord.id ? mergedRecord : p));
+        setProjectMetas(refreshed.map(extractProjectMeta));
+      } else {
+        setProjectMetas(dbProjects.map(extractProjectMeta));
+        if (!localWasSameProject || target.updatedAt > localUpdatedAt) {
+          applyProjectRecord(target);
+        } else {
+          activeProjectCreatedAtRef.current = target.createdAt;
+        }
+      }
+      dbBootstrappedRef.current = true;
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Compile project (ASM, BASIC, or hybrid ASM + BASIC depending on active files & eye toggles)
   const compileCurrentProject = useCallback((): {
@@ -2120,73 +2380,311 @@ export default function App() {
     [machine, syncUiFromMachine, appendLog]
   );
 
+  const exportProjectRecordToPc = useCallback(
+    async (record: {
+      projectName: string;
+      nodes: ProjectNode[];
+      breakpoints: Breakpoint[];
+      activeFileId: string;
+      openTabIds: string[];
+    }) => {
+      const fileName = getProjectFileName(record.projectName);
+      const payload = serializeProjectExportJson(record);
+
+      const winWithPicker = window as unknown as {
+        showSaveFilePicker?: (opts: {
+          suggestedName?: string;
+          types?: { description: string; accept: Record<string, string[]> }[];
+        }) => Promise<{
+          name: string;
+          createWritable: () => Promise<{
+            write: (data: string) => Promise<void>;
+            close: () => Promise<void>;
+          }>;
+        }>;
+      };
+
+      if (typeof winWithPicker.showSaveFilePicker === 'function') {
+        try {
+          const handle = await winWithPicker.showSaveFilePicker({
+            suggestedName: fileName,
+            types: [
+              {
+                description: 'Проект ZXstudio (.zxstudio.json)',
+                accept: { 'application/json': ['.zxstudio.json', '.json'] },
+              },
+            ],
+          });
+          const writable = await handle.createWritable();
+          await writable.write(payload);
+          await writable.close();
+          appendLog('success', `Проект сохранён на ПК: ${handle.name}`);
+          return;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+
+      const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      appendLog('success', `Проект скачан на ПК: ${fileName}`);
+    },
+    [appendLog]
+  );
+
   const handleSaveProjectToPc = async () => {
     flushWorkspace();
-    const fileName = getProjectFileName(projectName);
-    const payload = JSON.stringify(
-      {
-        format: 'zxstudio-project',
-        version: 1,
-        projectName: projectName.trim() || 'zxstudio-project',
-        savedAt: new Date().toISOString(),
-        nodes,
-        breakpoints,
-        activeFileId,
-        openTabIds,
-      },
-      null,
-      2
-    );
-
-    // Prefer native Save As dialog when supported outside restricted iframes
-    const winWithPicker = window as unknown as {
-      showSaveFilePicker?: (opts: {
-        suggestedName?: string;
-        types?: { description: string; accept: Record<string, string[]> }[];
-      }) => Promise<{
-        name: string;
-        createWritable: () => Promise<{
-          write: (data: string) => Promise<void>;
-          close: () => Promise<void>;
-        }>;
-      }>;
-    };
-
-    if (typeof winWithPicker.showSaveFilePicker === 'function') {
-      try {
-        const handle = await winWithPicker.showSaveFilePicker({
-          suggestedName: fileName,
-          types: [
-            {
-              description: 'Проект ZXstudio (.zxstudio.json)',
-              accept: { 'application/json': ['.zxstudio.json', '.json'] },
-            },
-          ],
-        });
-        const writable = await handle.createWritable();
-        await writable.write(payload);
-        await writable.close();
-        appendLog('success', `Проект сохранён на ПК: ${handle.name}`);
-        return;
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return; // User cancelled Save dialog
-        }
-        // Fallback to blob download below (e.g. iframe SecurityError)
-      }
-    }
-
-    const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    appendLog('success', `Проект скачан на ПК: ${fileName}`);
+    await exportProjectRecordToPc({
+      projectName,
+      nodes,
+      breakpoints,
+      activeFileId,
+      openTabIds,
+    });
   };
+
+  // Multi-project IndexedDB handlers
+  const handleSelectProject = useCallback(
+    async (targetId: string) => {
+      if (targetId === activeProjectIdRef.current) return;
+      flushWorkspace();
+      const currentRecord = buildCurrentProjectRecord(Date.now());
+      await saveStoredProject(currentRecord);
+      const target = await getStoredProject(targetId);
+      if (!target) {
+        appendLog('error', 'Не удалось загрузить выбранный проект из памяти браузера.');
+        return;
+      }
+      applyProjectRecord(target);
+      appendLog('info', `Открыт проект: ${target.projectName}`);
+    },
+    [flushWorkspace, buildCurrentProjectRecord, applyProjectRecord, appendLog]
+  );
+
+  const handleCreateProject = useCallback(
+    async (name: string, templateId: string) => {
+      flushWorkspace();
+      const currentRecord = buildCurrentProjectRecord(Date.now());
+      await saveStoredProject(currentRecord);
+
+      const tpl = PROJECT_TEMPLATES.find((t) => t.id === templateId) ?? PROJECT_TEMPLATES[0];
+      const cloned = tpl.nodes.map((n) => ({ ...n }));
+      const initialFile =
+        cloned.find((n) => n.type === 'file' && !n.disabled && /\.bas$/i.test(n.name)) ||
+        cloned.find((n) => n.type === 'file' && !n.disabled && n.name === 'main.asm') ||
+        cloned.find((n) => n.type === 'file' && !n.disabled) ||
+        cloned.find((n) => n.type === 'file')!;
+      const now = Date.now();
+      const newRecord: StoredProjectRecord = {
+        id: createProjectId(),
+        projectName: name.trim() || 'new-project',
+        nodes: cloned,
+        breakpoints: [],
+        activeFileId: initialFile.id,
+        openTabIds: [initialFile.id],
+        selectedTemplateId: tpl.id,
+        bootMode: bootModeRef.current,
+        deletedEntries: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      await saveStoredProject(newRecord);
+      setProjectMetas((prev) => [extractProjectMeta(newRecord), ...prev]);
+      applyProjectRecord(newRecord);
+      appendLog('success', `Создан новый проект: ${newRecord.projectName} (${tpl.name})`);
+    },
+    [flushWorkspace, buildCurrentProjectRecord, applyProjectRecord, appendLog]
+  );
+
+  const handleRenameProject = useCallback(
+    async (targetId: string, nextName: string) => {
+      const cleaned = nextName.trim();
+      if (!cleaned) return;
+      if (targetId === activeProjectIdRef.current) {
+        setProjectName(cleaned);
+        appendLog('info', `Проект переименован: ${cleaned}`);
+        return;
+      }
+      const existing = await getStoredProject(targetId);
+      if (!existing) return;
+      const updated: StoredProjectRecord = {
+        ...existing,
+        projectName: cleaned,
+        updatedAt: Date.now(),
+      };
+      await saveStoredProject(updated);
+      setProjectMetas((prev) =>
+        prev.map((m) => (m.id === targetId ? extractProjectMeta(updated) : m))
+      );
+      appendLog('info', `Проект переименован: ${cleaned}`);
+    },
+    [appendLog]
+  );
+
+  const handleDuplicateProject = useCallback(
+    async (targetId: string) => {
+      let sourceRecord: StoredProjectRecord | null = null;
+      if (targetId === activeProjectIdRef.current) {
+        flushWorkspace();
+        sourceRecord = buildCurrentProjectRecord(Date.now());
+      } else {
+        sourceRecord = await getStoredProject(targetId);
+      }
+      if (!sourceRecord) return;
+      const now = Date.now();
+      const copyRecord: StoredProjectRecord = {
+        ...sourceRecord,
+        id: createProjectId(),
+        projectName: `${sourceRecord.projectName} (копия)`,
+        nodes: sourceRecord.nodes.map((n) => ({ ...n })),
+        breakpoints: sourceRecord.breakpoints.map((b) => ({ ...b })),
+        openTabIds: [...sourceRecord.openTabIds],
+        deletedEntries: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      await saveStoredProject(copyRecord);
+      setProjectMetas((prev) => [extractProjectMeta(copyRecord), ...prev]);
+      appendLog('success', `Создана копия проекта: ${copyRecord.projectName}`);
+    },
+    [flushWorkspace, buildCurrentProjectRecord, appendLog]
+  );
+
+  const handleExportStoredProject = useCallback(
+    async (targetId: string) => {
+      if (targetId === activeProjectIdRef.current) {
+        flushWorkspace();
+        await exportProjectRecordToPc({
+          projectName,
+          nodes,
+          breakpoints,
+          activeFileId,
+          openTabIds,
+        });
+        return;
+      }
+      const rec = await getStoredProject(targetId);
+      if (!rec) return;
+      await exportProjectRecordToPc(rec);
+    },
+    [flushWorkspace, exportProjectRecordToPc, projectName, nodes, breakpoints, activeFileId, openTabIds]
+  );
+
+  const handleExportAllProjectsZip = useCallback(async () => {
+    try {
+      flushWorkspace();
+      const currentRecord = buildCurrentProjectRecord(Date.now());
+      await saveStoredProject(currentRecord);
+
+      const stored = await listStoredProjects();
+      const allRecords = stored.length > 0 ? stored : [currentRecord];
+
+      const usedNames = new Set<string>();
+      const zipEntries: ZipEntryInput[] = allRecords.map((rec) => {
+        const defaultName = getProjectFileName(rec.projectName);
+        const baseWithoutExt = defaultName.replace(/\.zxstudio\.json$/i, '');
+        let candidate = defaultName;
+        let suffix = 2;
+        while (usedNames.has(candidate.toLowerCase())) {
+          candidate = `${baseWithoutExt} (${suffix}).zxstudio.json`;
+          suffix++;
+        }
+        usedNames.add(candidate.toLowerCase());
+        return {
+          name: candidate,
+          data: serializeProjectExportJson(rec),
+          mtime: rec.updatedAt,
+        };
+      });
+
+      const zipBlob = await createZipBlob(zipEntries);
+      const today = new Date().toISOString().slice(0, 10);
+      const zipFileName = `zxstudio-projects-${today}.zip`;
+
+      const winWithPicker = window as unknown as {
+        showSaveFilePicker?: (opts: {
+          suggestedName?: string;
+          types?: { description: string; accept: Record<string, string[]> }[];
+        }) => Promise<{
+          name: string;
+          createWritable: () => Promise<{
+            write: (data: Blob) => Promise<void>;
+            close: () => Promise<void>;
+          }>;
+        }>;
+      };
+
+      if (typeof winWithPicker.showSaveFilePicker === 'function') {
+        try {
+          const handle = await winWithPicker.showSaveFilePicker({
+            suggestedName: zipFileName,
+            types: [
+              {
+                description: 'ZIP-архив проектов ZXstudio (.zip)',
+                accept: { 'application/zip': ['.zip'] },
+              },
+            ],
+          });
+          const writable = await handle.createWritable();
+          await writable.write(zipBlob);
+          await writable.close();
+          appendLog(
+            'success',
+            `Сохранён ZIP-архив (${allRecords.length} проектов): ${handle.name}`
+          );
+          return;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = zipFileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      appendLog('success', `Скачан ZIP-архив (${allRecords.length} проектов): ${zipFileName}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      appendLog('error', `Не удалось создать ZIP-архив: ${message}`);
+    }
+  }, [flushWorkspace, buildCurrentProjectRecord, appendLog]);
+
+  const handleDeleteProject = useCallback(
+    async (targetId: string) => {
+      if (projectMetas.length <= 1) return;
+      const deletingMeta = projectMetas.find((p) => p.id === targetId);
+      await deleteStoredProject(targetId);
+      const remaining = projectMetas.filter((p) => p.id !== targetId);
+      setProjectMetas(remaining);
+
+      if (targetId === activeProjectIdRef.current) {
+        const all = await listStoredProjects();
+        const fallback = all[0];
+        if (fallback) {
+          applyProjectRecord(fallback);
+        }
+      }
+      if (deletingMeta) {
+        appendLog('info', `Проект удалён из памяти: ${deletingMeta.projectName}`);
+      }
+    },
+    [projectMetas, applyProjectRecord, appendLog]
+  );
 
   const importFileFromPc = useCallback(
     async (file: File) => {
@@ -2239,23 +2737,36 @@ export default function App() {
               : file.name.replace(/\.zxstudio\.json$/i, '').replace(/\.json$/i, '') ||
                 'zxstudio-project';
 
-          setStatus('idle');
-          setAssembly(null);
-          setProjectName(loadedName);
-          setNodes(parsed.nodes);
-          setBreakpoints(Array.isArray(parsed.breakpoints) ? parsed.breakpoints : []);
-          setDeletedEntries([]);
-          setLastDeletedId(null);
-          setActiveFileId(nextActive);
-          setOpenTabIds(validTabs.length > 0 ? validTabs : [nextActive]);
-          setEditorSessionId((s) => s + 1);
-          if (bootMode === 'rom') {
-            machine.bootRomToBasicReady(90);
-          } else {
-            machine.resetMachine(0x8000);
-          }
-          syncUiFromMachine(false);
+          // Save current project before importing JSON as a new stored project
+          flushWorkspace();
+          await saveStoredProject(buildCurrentProjectRecord(Date.now()));
+
+          const now = Date.now();
+          const importedRecord: StoredProjectRecord = {
+            id: createProjectId(),
+            projectName: loadedName,
+            nodes: parsed.nodes,
+            breakpoints: Array.isArray(parsed.breakpoints) ? parsed.breakpoints : [],
+            activeFileId: nextActive,
+            openTabIds: validTabs.length > 0 ? validTabs : [nextActive],
+            selectedTemplateId:
+              typeof parsed.selectedTemplateId === 'string'
+                ? parsed.selectedTemplateId
+                : selectedTemplateId,
+            bootMode:
+              parsed.bootMode === 'fast' || parsed.bootMode === 'rom'
+                ? parsed.bootMode
+                : bootModeRef.current,
+            deletedEntries: [],
+            createdAt: now,
+            updatedAt: now,
+          };
+
+          await saveStoredProject(importedRecord);
+          setProjectMetas((prev) => [extractProjectMeta(importedRecord), ...prev]);
+          applyProjectRecord(importedRecord);
           setProjectModalOpen(false);
+          setProjectsModalOpen(false);
           appendLog('success', `Проект загружен с ПК: ${file.name}`);
         } else {
           // Import single .asm file into project root
@@ -2292,7 +2803,7 @@ export default function App() {
         );
       }
     },
-    [bootMode, machine, nodes, appendLog, syncUiFromMachine]
+    [nodes, selectedTemplateId, flushWorkspace, buildCurrentProjectRecord, applyProjectRecord, appendLog]
   );
 
   const handleFileSelectedFromPc = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2711,9 +3222,18 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setProjectsModalOpen(true)}
+            aria-label="Проекты"
+            title={`Проекты (${projectMetas.length}) — текущий: ${projectName || 'zxstudio-project'}`}
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-[#232A3B] bg-[#0B0E14] text-slate-200 transition-colors hover:border-sky-500/50 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 shrink-0 cursor-pointer"
+          >
+            <FolderOpen className="h-4 w-4 text-amber-300" />
+          </button>
+          <button
+            type="button"
             onClick={() => setProjectModalOpen(true)}
             aria-label="Настройки проекта"
-            title={`Управление проектом: ${projectName || 'zxstudio-project'}`}
+            title={`Настройки проекта: ${projectName || 'zxstudio-project'}`}
             className="flex h-8 w-8 items-center justify-center rounded-md border border-[#232A3B] bg-[#0B0E14] text-slate-200 transition-colors hover:border-sky-500/50 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 shrink-0 cursor-pointer"
           >
             <Settings className="h-4 w-4 text-sky-400" />
@@ -3076,6 +3596,20 @@ export default function App() {
           setProjectModalOpen(false);
           setHelpOpen(true);
         }}
+      />
+      <ProjectsModal
+        isOpen={projectsModalOpen}
+        onClose={() => setProjectsModalOpen(false)}
+        projects={projectMetas}
+        activeProjectId={activeProjectId}
+        onSelectProject={(id) => void handleSelectProject(id)}
+        onCreateProject={(name, tplId) => void handleCreateProject(name, tplId)}
+        onRenameProject={(id, newName) => void handleRenameProject(id, newName)}
+        onDuplicateProject={(id) => void handleDuplicateProject(id)}
+        onExportProject={(id) => void handleExportStoredProject(id)}
+        onExportAllZip={handleExportAllProjectsZip}
+        onDeleteProject={(id) => void handleDeleteProject(id)}
+        onImportProjectFromPc={() => fileInputRef.current?.click()}
       />
       <NumberConverterModal isOpen={converterOpen} onClose={() => setConverterOpen(false)} />
       <HelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
