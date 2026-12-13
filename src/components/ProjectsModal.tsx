@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { PROJECT_TEMPLATES } from '../fs/defaultProject';
 import { formatStorageBytes, StoredProjectMeta } from '../fs/projectStorage';
+import { CustomSelect } from './CustomSelect';
 
 interface ProjectsModalProps {
   isOpen: boolean;
@@ -303,20 +304,21 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
                 />
               </label>
 
-              <label className="flex w-full flex-col gap-1 md:w-64 md:shrink-0">
-                <span className="text-[11px] font-medium text-slate-400">Шаблон</span>
-                <select
-                  value={newTemplateId}
-                  onChange={(e) => setNewTemplateId(e.target.value)}
-                  className="h-8 w-full rounded-md border border-[#2C354A] bg-[#121620] px-2.5 text-xs text-slate-200 outline-none focus:border-sky-500"
+              <div className="flex w-full flex-col gap-1 md:w-64 md:shrink-0">
+                <label
+                  htmlFor="zxstudio-new-project-template"
+                  className="text-[11px] font-medium text-slate-400"
                 >
-                  {PROJECT_TEMPLATES.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  Шаблон
+                </label>
+                <CustomSelect<string>
+                  id="zxstudio-new-project-template"
+                  value={newTemplateId}
+                  onChange={setNewTemplateId}
+                  surface="card"
+                  options={PROJECT_TEMPLATES.map((t) => ({ value: t.id, label: t.name }))}
+                />
+              </div>
 
               <div className="flex shrink-0 items-center justify-end gap-2">
                 <button

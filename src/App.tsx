@@ -2330,34 +2330,6 @@ export default function App() {
     });
   };
 
-  const handleTemplateChange = (templateId: string) => {
-    const tpl = PROJECT_TEMPLATES.find((t) => t.id === templateId);
-    if (!tpl) return;
-    setSelectedTemplateId(templateId);
-    setStatus('idle');
-    setBreakpoints([]);
-    setDeletedEntries([]);
-    setLastDeletedId(null);
-    setAssembly(null);
-    const cloned = tpl.nodes.map((n) => ({ ...n }));
-    setNodes(cloned);
-    const initialFile =
-      cloned.find((n) => n.type === 'file' && !n.disabled && /\.bas$/i.test(n.name)) ||
-      cloned.find((n) => n.type === 'file' && !n.disabled && n.name === 'main.asm') ||
-      cloned.find((n) => n.type === 'file' && !n.disabled) ||
-      cloned.find((n) => n.type === 'file')!;
-    setActiveFileId(initialFile.id);
-    setOpenTabIds([initialFile.id]);
-    setEditorSessionId((s) => s + 1);
-    if (bootMode === 'rom') {
-      machine.bootRomToBasicReady(90);
-    } else {
-      machine.resetMachine(0x8000);
-    }
-    syncUiFromMachine(false);
-    appendLog('info', `Загружен шаблон: ${tpl.name}`);
-  };
-
   const handleChangeBootMode = useCallback(
     (mode: BootMode) => {
       setBootMode(mode);
@@ -2440,17 +2412,6 @@ export default function App() {
     },
     [appendLog]
   );
-
-  const handleSaveProjectToPc = async () => {
-    flushWorkspace();
-    await exportProjectRecordToPc({
-      projectName,
-      nodes,
-      breakpoints,
-      activeFileId,
-      openTabIds,
-    });
-  };
 
   // Multi-project IndexedDB handlers
   const handleSelectProject = useCallback(
@@ -3232,8 +3193,8 @@ export default function App() {
           <button
             type="button"
             onClick={() => setProjectModalOpen(true)}
-            aria-label="Настройки проекта"
-            title={`Настройки проекта: ${projectName || 'zxstudio-project'}`}
+            aria-label="Settings"
+            title="Settings"
             className="flex h-8 w-8 items-center justify-center rounded-md border border-[#232A3B] bg-[#0B0E14] text-slate-200 transition-colors hover:border-sky-500/50 hover:text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 shrink-0 cursor-pointer"
           >
             <Settings className="h-4 w-4 text-sky-400" />
@@ -3568,15 +3529,8 @@ export default function App() {
       <ProjectModal
         isOpen={projectModalOpen}
         onClose={() => setProjectModalOpen(false)}
-        projectName={projectName}
-        onChangeProjectName={setProjectName}
-        selectedTemplateId={selectedTemplateId}
-        onSelectTemplate={handleTemplateChange}
         bootMode={bootMode}
         onChangeBootMode={handleChangeBootMode}
-        onSaveProject={handleSaveProjectToPc}
-        onOpenProject={() => fileInputRef.current?.click()}
-        resolvedFileName={getProjectFileName(projectName)}
         mobileMode={mobileMode}
         onChangeMobileMode={setMobileMode}
         abbreviation={abbreviation}
